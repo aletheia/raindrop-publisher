@@ -11,7 +11,7 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 - Import: CSV and PDF mastrini; fatture via upload or email from registered senders
 - Agents: Amazon Strands TypeScript `@strands-agents/sdk@^1.13.0` — extractor (`openai/gpt-5.6-luna`, reasoning high) then planner **Grok 4.6** (`x-ai/grok-4.6`)
 - Gateway: OpenRouter (evaluated against Vercel AI Gateway in the spec)
-- Host: **Vercel** · DB: **Neon** (not Mongo) · Email: **Resend** · Files: Vercel Blob
+- Host: **Vercel** · App: **Next.js 16.3.x** · Runtime: **Node 24.x LTS** · DB: **Neon** (not Mongo) · Email: **Resend** · Files: Vercel Blob
 
 ## Docs
 
@@ -20,4 +20,4 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 
 ## Status
 
-Planning (rev 5). App framework: **Next.js 16.3.x** (latest). Application code is not scaffolded yet — follow the implementation plan to build.
+Planning (rev 6). App: **Next.js 16.3.x** on **Node 24.x LTS**. Application code is not scaffolded yet — follow the implementation plan to build.

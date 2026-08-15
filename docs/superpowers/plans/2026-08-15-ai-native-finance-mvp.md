@@ -6,7 +6,7 @@
 
 **Architecture:** Next.js App Router + Prisma/PostgreSQL + Clerk + Amazon Strands Graph (extractor → planner) over OpenRouter. Agents only write proposals. Humans apply. Approved/locked budgets are immutable.
 
-**Tech Stack:** Next.js **16.3.x** (pin 16.3.1) + React 19 on **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk@^1.13.0` (TypeScript only), `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
+**Tech Stack:** Next.js **16.3.x** (pin 16.3.1) + React 19 on **Node 24.x LTS** / **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk@^1.13.0` (TypeScript only), `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
 
 ## Global Constraints
 
@@ -22,7 +22,7 @@
 - Exhaustive `switch` on budget status, document status, document kind, and roles (`never` default).
 - No inline imports.
 - Host **Vercel**, app **Next.js 16.3.x** (not 15), DB **Neon**, email **Resend**. Do not introduce MongoDB.
-- Node.js ≥ 20.9. Clerk lives in `src/proxy.ts` (`clerkMiddleware`), not `middleware.ts`.
+- Node.js **24.x** (`engines.node`: `24.x`, `.nvmrc` = `24`). Clerk lives in `src/proxy.ts` (`clerkMiddleware`), not `middleware.ts`.
 - Always `await cookies()`, `headers()`, and `params`. Do not use `next lint` (removed in 16); use ESLint.
 - Inbound webhook is thin: verify, persist, 202. Run the Strands graph asynchronously.
 - Env: `DATABASE_URL` (Neon pooled), `DIRECT_URL` (Neon unpooled), `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `OPENROUTER_API_KEY` (optional), `EXTRACTOR_MODEL_ID`, `PLANNER_MODEL_ID`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `BLOB_READ_WRITE_TOKEN`.
@@ -109,7 +109,7 @@ apps/web/                          # or repo root if single package — use repo
 ### Task 1: Scaffold Next.js app and tooling
 
 **Files:**
-- Create: `package.json`, `tsconfig.json`, `next.config.ts`, `tailwind.config.ts`, `postcss.config.mjs`, `vitest.config.ts`, `src/app/layout.tsx`, `src/app/page.tsx`, `.env.example`, `README.md`
+- Create: `package.json`, `tsconfig.json`, `next.config.ts`, `tailwind.config.ts`, `postcss.config.mjs`, `vitest.config.ts`, `src/app/layout.tsx`, `src/app/page.tsx`, `.env.example`, `.nvmrc`, `README.md`
 - Test: `tests/unit/money.test.ts` (added in Task 2; scaffold must run `npm test` empty or with placeholder)
 
 **Interfaces:**
@@ -144,8 +144,17 @@ npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react t
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "lint": "eslint ."
+  },
+  "engines": {
+    "node": "24.x"
   }
 }
+```
+
+Write `.nvmrc` (and `.node-version`) containing:
+
+```
+24
 ```
 
 - [ ] **Step 4: Write `.env.example`**

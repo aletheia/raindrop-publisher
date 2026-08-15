@@ -1,7 +1,7 @@
 # AI-Native Finance App — Design Spec
 
 **Date:** 2026-08-15  
-**Status:** Draft for review (rev 5)  
+**Status:** Draft for review (rev 6)  
 **Source inspiration:** [What building an AI-native finance function taught me](https://openai.com/index/building-an-ai-native-finance-function/) (Sarah Friar / OpenAI, Aug 10, 2026)  
 **Repo:** greenfield (`raindrop-publisher`)
 
@@ -30,7 +30,8 @@ This product applies that blueprint as software. Phase 1 starts with the workflo
 | Extractor model | **GPT-5.6 Luna, reasoning high** → OpenRouter `openai/gpt-5.6-luna` + `reasoning.effort: high` |
 | Planner model | **Grok 4.6** via OpenRouter → `x-ai/grok-4.6` |
 | Hosting | **Vercel** (Next.js App Router, preview deploys) |
-| App framework | **Next.js 16.3.x** (latest stable 16.3.1 as of 2026-08-15) + React 19; Node ≥ 20.9 |
+| App framework | **Next.js 16.3.x** (16.3.1) + React 19 |
+| Node.js | **24.x LTS** (latest LTS 24.19.0 as of 2026-08-15). Not 20 (EOL). Not 26 Current (see §18.2b). |
 | Database | **Neon** (serverless Postgres) — not MongoDB (see §18) |
 | Email | **Resend** inbound + later transactional send |
 | Blobs | **Vercel Blob** (PDF/CSV originals) |
@@ -451,7 +452,22 @@ Checked 2026-08-15 on npm: `next@latest` = **16.3.1**; `create-next-app@latest` 
 
 This repo is greenfield, so there is no migration cost. Staying on 15 would mean scaffolding an already-backported line and renaming `middleware` later. Clerk, Vercel, and `create-next-app` all default to 16.
 
-**Plan implications:** scaffold with `create-next-app@16.3.1`; put Clerk in `src/proxy.ts` via `clerkMiddleware()`; always `await cookies()` / `headers()` / `params`; lint with `eslint`; Node 20.9+ on Vercel.
+**Plan implications:** scaffold with `create-next-app@16.3.1`; put Clerk in `src/proxy.ts` via `clerkMiddleware()`; always `await cookies()` / `headers()` / `params`; lint with `eslint`; Node **24.x** on Vercel.
+
+### 18.2b Node.js version — latest LTS (24.x), not 20 and not Current 26
+
+Checked 2026-08-15:
+
+| Line | Version | Status | Use here? |
+| --- | --- | --- | --- |
+| Current | **26.7.0** | Current (LTS planned Oct 2026) | No — Vercel Functions list 20 / 22 / **24** only; 26 is Sandbox-only |
+| **LTS** | **24.19.0** (Krypton) | Active LTS; Vercel **default** | **Yes** |
+| Previous LTS | 22.x (Jod) | LTS | Fine fallback, not latest |
+| Next 16 floor | 20.9+ | **EOL** (Mar 2026) | Do not pin |
+
+“Latest Node” for this stack means the newest **production** runtime: **24.x**. Pin `engines.node` to `24.x` so Vercel deploys the latest 24 patch (today 24.19.0). Do not pin `>=20.9.0` — that can still resolve to EOL 20.
+
+Local: `.nvmrc` / `.node-version` = `24`. CI and Cloud Agent images should use Node 24.
 
 ### 18.2 Vercel — keep as host
 
