@@ -1,7 +1,7 @@
 # AI-Native Finance App — Design Spec
 
 **Date:** 2026-08-15  
-**Status:** Draft for review (rev 3)  
+**Status:** Draft for review (rev 4)  
 **Source inspiration:** [What building an AI-native finance function taught me](https://openai.com/index/building-an-ai-native-finance-function/) (Sarah Friar / OpenAI, Aug 10, 2026)  
 **Repo:** greenfield (`raindrop-publisher`)
 
@@ -25,10 +25,10 @@ This product applies that blueprint as software. Phase 1 starts with the workflo
 | CSV import | **Phase 1** — budgets, mastrini, and invoice line tables |
 | PDF import | **Phase 1** — mastrini and fatture |
 | Invoice intake | Upload **or** inbound email from **censiti** (registered) addresses |
-| Agent framework | **Amazon Strands** TypeScript SDK (`@strands-agents/sdk`) |
+| Agent framework | **Amazon Strands TypeScript** `@strands-agents/sdk@^1.13.0` (no Python sidecar) |
 | LLM gateway | **OpenRouter** (see §9 evaluation vs Vercel AI Gateway) |
 | Extractor model | **GPT-5.6 Luna, reasoning high** → OpenRouter `openai/gpt-5.6-luna` + `reasoning.effort: high` |
-| Planner model | Stronger structured model, default **`openai/gpt-5.6-terra`** (env-overridable) |
+| Planner model | **Grok 4.6** via OpenRouter → `x-ai/grok-4.6` |
 | Hosting | **Vercel** (Next.js App Router, preview deploys) |
 | Database | **Neon** (serverless Postgres) — not MongoDB (see §18) |
 | Email | **Resend** inbound + later transactional send |
@@ -219,7 +219,7 @@ Both are hosted, OpenAI-compatible aggregators. Choice is locked to **OpenRouter
 **Why OpenRouter for this app**
 
 1. Extractor must be **Luna** (`openai/gpt-5.6-luna`) at high volume; catalog + slug are confirmed on OpenRouter.
-2. Planner model should be swappable (Terra / Sol / Claude) without rewriting the Strands graph.
+2. Planner model should be swappable (`x-ai/grok-4.6` default) without rewriting the Strands graph.
 3. Strands is model-driven and already speaks OpenAI chat; pointing `clientConfig.baseURL` at `https://openrouter.ai/api/v1` is the supported custom-endpoint path.
 4. The app may later run workers on AWS (SES inbound, S3 blobs) while the Next.js UI stays on Vercel — OpenRouter does not couple inference to the UI host.
 
@@ -237,7 +237,7 @@ function createOpenRouterModel(role: AgentRole): OpenAIModel {
   const modelId =
     role === "extractor"
       ? process.env.EXTRACTOR_MODEL_ID ?? "openai/gpt-5.6-luna"
-      : process.env.PLANNER_MODEL_ID ?? "openai/gpt-5.6-terra";
+      : process.env.PLANNER_MODEL_ID ?? "x-ai/grok-4.6";
   return new OpenAIModel({
     api: "chat",
     apiKey: process.env.OPENROUTER_API_KEY,
@@ -246,7 +246,7 @@ function createOpenRouterModel(role: AgentRole): OpenAIModel {
     params:
       role === "extractor"
         ? { reasoning: { effort: "high" } }
-        : { reasoning: { effort: "medium" } },
+        : { reasoning: { effort: "high" } },
   });
 }
 ```
@@ -255,7 +255,7 @@ Fallback if `OPENROUTER_API_KEY` is missing: deterministic fixtures for local de
 
 ## 10. Agent architecture (Amazon Strands)
 
-Use **Strands TypeScript** in-process with the Next.js server (same language as the app). Do not add a Python sidecar in Phase 1.
+Use **Strands TypeScript only** (`@strands-agents/sdk@^1.13.0` from the [harness-sdk](https://github.com/strands-agents/harness-sdk) `strands-ts/` tree). Run in-process with the Next.js server. Do **not** add the Python `strands-agents` package or a sidecar.
 
 Pattern: **Graph** (deterministic), not Swarm. The product owner asked for a simple reader plus a **structured** planner — Graph encodes that order. Swarm would let models choose the path; finance ingest should not.
 
@@ -277,7 +277,7 @@ Classification can be a cheap first node or a rule (CSV headers / MIME / sender 
 
 ### 10.2 Planner agent (structured)
 
-- Model: `openai/gpt-5.6-terra` (override via env).
+- Model: `x-ai/grok-4.6` (Grok 4.6; override via `PLANNER_MODEL_ID`). 500K context, tool calling, suited to multi-step action planning.
 - Job: turn an Extraction + org context (accounts, cost centers, open draft budgets) into an `ActionPlan`.
 - Tools (propose-only; each tool writes a proposal row, never a posted document):
   - `propose_ledger_entries`
@@ -314,7 +314,7 @@ Finance sees a review screen: source preview, extracted table, planned actions. 
                                           ▼
                                    OpenRouter
                             openai/gpt-5.6-luna (high)
-                            openai/gpt-5.6-terra
+                            x-ai/grok-4.6
               ▲
               │
      Resend email.received → verify → fetch attachments → enqueue
@@ -327,7 +327,7 @@ Finance sees a review screen: source preview, extracted table, planned actions. 
 - DB: **Neon** Postgres + Prisma (`DATABASE_URL` pooled, `DIRECT_URL` for migrations)
 - Auth: Clerk
 - Blobs: Vercel Blob
-- Agents: Amazon Strands TS over OpenRouter
+- Agents: Amazon Strands TypeScript `@strands-agents/sdk@^1.13.0` over OpenRouter (Luna extractor, Grok 4.6 planner)
 - Email: **Resend** Receiving (`email.received` is metadata-only; fetch body/attachments via SDK)
 
 Vercel hosting does **not** imply Vercel AI Gateway. Inference stays on OpenRouter (§9).
@@ -396,10 +396,9 @@ Vercel hosting does **not** imply Vercel AI Gateway. Inference stays on OpenRout
 
 ## 17. Open questions (non-blocking)
 
-1. Planner default Terra vs Sol if extraction quality is weak?
-2. Fattura elettronica XML (FatturaPA) in Phase 1.1, or PDF/CSV only for now?
+1. Fattura elettronica XML (FatturaPA) in Phase 1.1, or PDF/CSV only for now?
 
-Default until answered: **Terra planner**, **PDF/CSV only**.
+Default until answered: **PDF/CSV only**. Planner is **Grok 4.6**.
 
 ## 18. Infrastructure: Resend, Vercel, Neon vs Mongo
 
@@ -431,7 +430,7 @@ Resend is the inbound (and later outbound) mail plane, not a database.
 2. Verify signature. Map `to` → org via `inboundSlug`.
 3. If From ∉ active `InboundSender`, persist a rejected receipt, return 202. No fetch of attachments for unknown senders if we can avoid it; if we already fetched, do not run agents.
 4. Fetch attachments, store in Vercel Blob, create `SourceDocument`.
-5. Return **202 immediately**. Enqueue Strands Graph (`after()` / queue). Do not run Luna+Terra inside the webhook — Vercel timeouts + Resend retries would double-charge tokens.
+5. Return **202 immediately**. Enqueue Strands Graph (`after()` / queue). Do not run Luna+Grok inside the webhook — Vercel timeouts + Resend retries would double-charge tokens.
 
 SES remains a later swap behind `InboundEmailService`. Not needed while Resend + Vercel is the host.
 

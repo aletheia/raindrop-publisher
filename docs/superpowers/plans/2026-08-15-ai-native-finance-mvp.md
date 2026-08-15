@@ -6,7 +6,7 @@
 
 **Architecture:** Next.js App Router + Prisma/PostgreSQL + Clerk + Amazon Strands Graph (extractor → planner) over OpenRouter. Agents only write proposals. Humans apply. Approved/locked budgets are immutable.
 
-**Tech Stack:** Next.js 15 on **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk`, `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
+**Tech Stack:** Next.js 15 on **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk@^1.13.0` (TypeScript only), `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
 
 ## Global Constraints
 
@@ -16,7 +16,8 @@
 - One `legalEntityId` per `BudgetVersion`.
 - AI never transitions budget status and never sets a document to `applied`.
 - Extractor model: `openai/gpt-5.6-luna` with `reasoning.effort: "high"`.
-- Planner model: `openai/gpt-5.6-terra` unless `PLANNER_MODEL_ID` is set.
+- Planner model: `x-ai/grok-4.6` (Grok 4.6) unless `PLANNER_MODEL_ID` is set.
+- Agents: **Strands TypeScript only** (`@strands-agents/sdk@^1.13.0`). No Python `strands-agents`.
 - LLM calls go through `createOpenRouterModel`; no direct provider SDKs except Strands `OpenAIModel`.
 - Exhaustive `switch` on budget status, document status, document kind, and roles (`never` default).
 - No inline imports.
@@ -124,7 +125,7 @@ If the directory is not empty, scaffold into a temp folder and move files, prese
 - [ ] **Step 2: Add dependencies**
 
 ```bash
-npm install @prisma/client zod @clerk/nextjs @strands-agents/sdk openai pdf-parse resend @vercel/blob
+npm install @prisma/client zod @clerk/nextjs @strands-agents/sdk@^1.13.0 openai pdf-parse resend @vercel/blob
 npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react tsx
 ```
 
@@ -155,7 +156,7 @@ NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
 CLERK_SECRET_KEY=
 OPENROUTER_API_KEY=
 EXTRACTOR_MODEL_ID="openai/gpt-5.6-luna"
-PLANNER_MODEL_ID="openai/gpt-5.6-terra"
+PLANNER_MODEL_ID="x-ai/grok-4.6"
 RESEND_API_KEY=
 RESEND_WEBHOOK_SECRET=
 BLOB_READ_WRITE_TOKEN=
@@ -891,7 +892,7 @@ git commit -m "feat: budget submit, approve, reject, and lock workflow"
   - Zod schemas: `MastrinoExtractionSchema`, `InvoiceExtractionSchema`, `ActionPlanSchema`
   - If `OPENROUTER_API_KEY` is unset, `isLlmEnabled()` is false (callers use fixtures)
 
-- [ ] **Step 1: Write failing test that extractor model id defaults to `openai/gpt-5.6-luna` and planner to `openai/gpt-5.6-terra`**
+- [ ] **Step 1: Write failing test that extractor model id defaults to `openai/gpt-5.6-luna` and planner to `x-ai/grok-4.6`**
 
 ```typescript
 import { describe, expect, it } from "vitest";
@@ -905,9 +906,9 @@ describe("resolveModelConfig", () => {
     expect(cfg.baseURL).toBe("https://openrouter.ai/api/v1");
   });
 
-  it("uses Terra for planner", () => {
+  it("uses Grok 4.6 for planner", () => {
     const cfg = resolveModelConfig("planner", {});
-    expect(cfg.modelId).toBe("openai/gpt-5.6-terra");
+    expect(cfg.modelId).toBe("x-ai/grok-4.6");
   });
 });
 ```
@@ -939,9 +940,9 @@ export function resolveModelConfig(
       };
     case "planner":
       return {
-        modelId: env.PLANNER_MODEL_ID ?? "openai/gpt-5.6-terra",
+        modelId: env.PLANNER_MODEL_ID ?? "x-ai/grok-4.6",
         baseURL: "https://openrouter.ai/api/v1",
-        params: { reasoning: { effort: "medium" } },
+        params: { reasoning: { effort: "high" } },
       };
     default: {
       const _exhaustive: never = role;
@@ -1168,7 +1169,7 @@ export const proposeInvoiceTool = tool({
 
 Same pattern for `propose_ledger_entries`, `propose_budget_lines`, `propose_new_account`, `flag_exception`, `request_human_review`.
 
-- [ ] **Step 3: Wire Graph invoke after upload/email when document is `received`. Transition statuses via `document-state`. Persist `AiAssistRun` for both nodes (model, cost if present).**
+- [ ] **Step 3: Wire Graph invoke from `src/app/api/documents/process/route.ts` with `export const maxDuration = 300`. Upload and inbound email only enqueue (call this route or `after()`). Never invoke the graph inside the Resend webhook. Transition statuses via `document-state`. Persist `AiAssistRun` for both nodes.**
 
 - [ ] **Step 4: Live path (key present): extractor prompt includes PDF/CSV text + org account codes. Planner prompt includes extraction JSON + open draft budgets + cost centers.**
 

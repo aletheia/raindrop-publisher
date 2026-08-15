@@ -9,7 +9,7 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 - Auth: Clerk
 - Budgets: one legal entity per version
 - Import: CSV and PDF mastrini; fatture via upload or email from registered senders
-- Agents: Amazon Strands TypeScript — extractor (`openai/gpt-5.6-luna`, reasoning high) then structured planner (`openai/gpt-5.6-terra`)
+- Agents: Amazon Strands TypeScript `@strands-agents/sdk@^1.13.0` — extractor (`openai/gpt-5.6-luna`, reasoning high) then planner **Grok 4.6** (`x-ai/grok-4.6`)
 - Gateway: OpenRouter (evaluated against Vercel AI Gateway in the spec)
 - Host: **Vercel** · DB: **Neon** (not Mongo) · Email: **Resend** · Files: Vercel Blob
 
@@ -20,4 +20,4 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 
 ## Status
 
-Planning (rev 3). Application code is not scaffolded yet — follow the implementation plan to build.
+Planning (rev 4). Application code is not scaffolded yet — follow the implementation plan to build.
