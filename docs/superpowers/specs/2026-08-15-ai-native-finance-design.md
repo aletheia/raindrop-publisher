@@ -1,7 +1,7 @@
 # AI-Native Finance App — Design Spec
 
 **Date:** 2026-08-15  
-**Status:** Draft for review (rev 4)  
+**Status:** Draft for review (rev 5)  
 **Source inspiration:** [What building an AI-native finance function taught me](https://openai.com/index/building-an-ai-native-finance-function/) (Sarah Friar / OpenAI, Aug 10, 2026)  
 **Repo:** greenfield (`raindrop-publisher`)
 
@@ -30,6 +30,7 @@ This product applies that blueprint as software. Phase 1 starts with the workflo
 | Extractor model | **GPT-5.6 Luna, reasoning high** → OpenRouter `openai/gpt-5.6-luna` + `reasoning.effort: high` |
 | Planner model | **Grok 4.6** via OpenRouter → `x-ai/grok-4.6` |
 | Hosting | **Vercel** (Next.js App Router, preview deploys) |
+| App framework | **Next.js 16.3.x** (latest stable 16.3.1 as of 2026-08-15) + React 19; Node ≥ 20.9 |
 | Database | **Neon** (serverless Postgres) — not MongoDB (see §18) |
 | Email | **Resend** inbound + later transactional send |
 | Blobs | **Vercel Blob** (PDF/CSV originals) |
@@ -323,7 +324,7 @@ Finance sees a review screen: source preview, extracted table, planned actions. 
 
 **Stack**
 
-- Host: **Vercel** (Next.js 15 App Router)
+- Host: **Vercel** (Next.js **16.3.x** App Router, React 19)
 - DB: **Neon** Postgres + Prisma (`DATABASE_URL` pooled, `DIRECT_URL` for migrations)
 - Auth: Clerk
 - Blobs: Vercel Blob
@@ -433,6 +434,24 @@ Resend is the inbound (and later outbound) mail plane, not a database.
 5. Return **202 immediately**. Enqueue Strands Graph (`after()` / queue). Do not run Luna+Grok inside the webhook — Vercel timeouts + Resend retries would double-charge tokens.
 
 SES remains a later swap behind `InboundEmailService`. Not needed while Resend + Vercel is the host.
+
+### 18.2a Next.js version — use latest (16.3.x), not 15
+
+Checked 2026-08-15 on npm: `next@latest` = **16.3.1**; `create-next-app@latest` = **16.3.1**. Next 15 is on the `backport` / `next-15-*` tags only.
+
+| | Next 15 | Next 16.3.1 *(chosen)* |
+| --- | --- | --- |
+| Status | Maintenance / backport | Current `latest` (GA since Oct 2025) |
+| Node | 18.18+ | **20.9+** |
+| Bundler | Webpack default; Turbopack opt-in | **Turbopack default** |
+| Auth intercept | `middleware.ts` (Edge or Node) | **`proxy.ts`** (Node only; `middleware` deprecated) |
+| `cookies()` / `headers()` / `params` | Sync still warned | **Must `await`** |
+| `next lint` | Built-in | Removed — use ESLint CLI |
+| Clerk `@clerk/nextjs@7.7.6` | Supported | Supported (`^16.0.10`) |
+
+This repo is greenfield, so there is no migration cost. Staying on 15 would mean scaffolding an already-backported line and renaming `middleware` later. Clerk, Vercel, and `create-next-app` all default to 16.
+
+**Plan implications:** scaffold with `create-next-app@16.3.1`; put Clerk in `src/proxy.ts` via `clerkMiddleware()`; always `await cookies()` / `headers()` / `params`; lint with `eslint`; Node 20.9+ on Vercel.
 
 ### 18.2 Vercel — keep as host
 

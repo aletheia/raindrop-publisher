@@ -20,4 +20,4 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 
 ## Status
 
-Planning (rev 4). Application code is not scaffolded yet — follow the implementation plan to build.
+Planning (rev 5). App framework: **Next.js 16.3.x** (latest). Application code is not scaffolded yet — follow the implementation plan to build.

@@ -6,7 +6,7 @@
 
 **Architecture:** Next.js App Router + Prisma/PostgreSQL + Clerk + Amazon Strands Graph (extractor → planner) over OpenRouter. Agents only write proposals. Humans apply. Approved/locked budgets are immutable.
 
-**Tech Stack:** Next.js 15 on **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk@^1.13.0` (TypeScript only), `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
+**Tech Stack:** Next.js **16.3.x** (pin 16.3.1) + React 19 on **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk@^1.13.0` (TypeScript only), `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
 
 ## Global Constraints
 
@@ -21,7 +21,9 @@
 - LLM calls go through `createOpenRouterModel`; no direct provider SDKs except Strands `OpenAIModel`.
 - Exhaustive `switch` on budget status, document status, document kind, and roles (`never` default).
 - No inline imports.
-- Host **Vercel**, DB **Neon**, email **Resend**. Do not introduce MongoDB.
+- Host **Vercel**, app **Next.js 16.3.x** (not 15), DB **Neon**, email **Resend**. Do not introduce MongoDB.
+- Node.js ≥ 20.9. Clerk lives in `src/proxy.ts` (`clerkMiddleware`), not `middleware.ts`.
+- Always `await cookies()`, `headers()`, and `params`. Do not use `next lint` (removed in 16); use ESLint.
 - Inbound webhook is thin: verify, persist, 202. Run the Strands graph asynchronously.
 - Env: `DATABASE_URL` (Neon pooled), `DIRECT_URL` (Neon unpooled), `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `OPENROUTER_API_KEY` (optional), `EXTRACTOR_MODEL_ID`, `PLANNER_MODEL_ID`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `BLOB_READ_WRITE_TOKEN`.
 
@@ -117,7 +119,7 @@ apps/web/                          # or repo root if single package — use repo
 
 ```bash
 cd /workspace
-npx create-next-app@15 . --typescript --tailwind --eslint --app --src-dir --import-alias "@/*" --turbopack --yes
+npx create-next-app@16.3.1 . --typescript --tailwind --eslint --app --src-dir --import-alias "@/*" --yes
 ```
 
 If the directory is not empty, scaffold into a temp folder and move files, preserving `docs/` and `.git`.
@@ -134,14 +136,14 @@ npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react t
 ```json
 {
   "scripts": {
-    "dev": "next dev --turbopack",
+    "dev": "next dev",
     "build": "prisma generate && next build",
     "start": "next start",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "lint": "next lint"
+    "lint": "eslint ."
   }
 }
 ```
@@ -786,7 +788,7 @@ git commit -m "feat: add RBAC helpers and audit writer"
 
 **Files:**
 - Create: `src/server/org-service.ts`, `src/app/onboarding/page.tsx`, `src/app/org/page.tsx`, `src/app/org/accounts/page.tsx`, `src/app/org/members/page.tsx`, `src/components/org/EntityTree.tsx`, `src/components/org/AccountTable.tsx`
-- Modify: `src/app/layout.tsx` (ClerkProvider), `src/middleware.ts`
+- Modify: `src/app/layout.tsx` (ClerkProvider), `src/proxy.ts`
 
 **Interfaces:**
 - Produces:
@@ -794,7 +796,20 @@ git commit -m "feat: add RBAC helpers and audit writer"
   - `addLegalEntity`, `addDepartment`, `addCostCenter`
   - `upsertAccount`, `inviteOrUpdateMembership`
 
-- [ ] **Step 1: Wire Clerk middleware protecting all routes except public**
+- [ ] **Step 1: Wire Clerk in `src/proxy.ts` (Next 16 Node proxy, not `middleware.ts`)**
+
+```typescript
+import { clerkMiddleware } from "@clerk/nextjs/server";
+
+export default clerkMiddleware();
+
+export const config = {
+  matcher: [
+    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    "/(api|trpc)(.*)",
+  ],
+};
+```
 
 - [ ] **Step 2: Implement org-service mutations with Zod input schemas + audit**
 
