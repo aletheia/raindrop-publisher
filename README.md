@@ -4,7 +4,8 @@
 
 ## Documentation & Specifications
 
-- **[User Stories & Acceptance Criteria](USER_STORIES.md)**: Detailed product requirements, persona analysis, epic breakdowns, MoSCoW prioritization, and sample configuration blueprint.
+- **[User Stories Index (`spec/stories`)](spec/stories/README.md)**: Individual modular user stories adhering to the standard story format (`As a... I want to... So that...` with explicit Acceptance Criteria).
+- **[Complete Specification Document](USER_STORIES.md)**: Comprehensive product requirements, persona analysis, epic breakdowns, MoSCoW prioritization, and sample configuration blueprint.
 
 ## Key Features Planned
 
