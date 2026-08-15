@@ -1,112 +1,63 @@
-# Product specification — raindrop-publisher
+# Product specification — Raindrop Finance
 
-Individual stories live in [`spec/stories`](spec/stories/README.md). That folder is the source of truth for wording, acceptance criteria, dependencies, and scope. This file is the product overview.
+Individual stories live in [`spec/stories`](spec/stories/README.md). That folder is the source of truth.
+
+The product is an AI-native corporate finance app: organization structure, budgets (one legal entity per version), mastrini/fatture ingest, and a two-agent review graph.
+
+Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
 
 ## 1. Vision
 
-`raindrop-publisher` fetches bookmarks, highlights, and tags from [Raindrop.io](https://raindrop.io), filters and formats them, and publishes the result to local files, feeds, Git, webhooks, or Ghost.
+Finance teams still assemble decisions from spreadsheets, ledgers, and email. Phase 1 ships the path from source document to a human-owned write: ingest → extract → plan → apply.
 
-## 2. Personas
+Agents only create proposals. People apply. Approved and locked budgets are immutable.
 
-| Persona | Role | Goal |
-|---|---|---|
-| Alex | Content curator / blogger | Publish a weekly link digest to Hugo, Astro, 11ty, or Ghost |
-| Taylor | Knowledge worker | Sync bookmarks and highlights into a Markdown / Obsidian vault |
-| Sam | Developer / DevOps | Run the job from a CLI or GitHub Actions with a config file |
-| Jordan | Community manager | Announce new links to Slack, Discord, or another webhook |
+## 2. Roles
+
+| Role | Can |
+|---|---|
+| `owner` | Org admin, invites, entities, senders |
+| `finance_admin` | Chart of accounts, periods, approve/lock, apply plans, senders |
+| `budget_owner` | Draft lines for assigned cost centers; upload docs in scope |
+| `viewer` | Read approved budgets and applied documents |
 
 ## 3. Epics
 
-| Epic | Title | What it covers |
-|---|---|---|
-| EPIC-1 | Raindrop.io integration | Auth, collection fetch, pagination, incremental sync, highlights, rate limits |
-| EPIC-2 | Filter and transform | Tags, types, importance, sort, group, URL cleaning |
-| EPIC-3 | Templates and formats | Markdown + frontmatter, RSS / Atom / JSON Feed, HTML digest |
-| EPIC-4 | Publishers | Filesystem, Git, webhooks, Ghost |
-| EPIC-5 | CLI and automation | Commands, YAML/JSON config, GitHub Actions |
-| EPIC-6 | Reliability | Logs, summaries, atomic writes, state integrity |
+| Epic | Covers |
+|---|---|
+| EPIC-1 Corporate management | Clerk, org, hierarchy, members, chart of accounts |
+| EPIC-2 Budgets | Periods, versions, lines, submit/approve/lock, revisions |
+| EPIC-3 Document ingest | Mastrini, fatture, mittenti, inbound email |
+| EPIC-4 Agent pipeline | Extractor, planner, human apply, AI write ban |
+| EPIC-5 Access, audit, metrics | RBAC, audit log, AI cost/quality |
 
-## 4. Priority (MoSCoW)
+## 4. Priority
 
-### Must have (MVP)
+### Must have
 
-A first useful release can authenticate, pull one or more collections, filter, render Markdown, write files, and remember the last successful sync.
-
-- [US-001](spec/stories/US-001-authenticate-with-raindrop-api.md) Authenticate
-- [US-002](spec/stories/US-002-fetch-bookmarks-from-collections.md) Fetch collections
-- [US-003](spec/stories/US-003-incremental-sync.md) Incremental sync
-- [US-006](spec/stories/US-006-filter-bookmarks-by-rules.md) Filter
-- [US-007](spec/stories/US-007-sort-and-group-bookmarks.md) Sort and group
-- [US-009](spec/stories/US-009-markdown-frontmatter-templating.md) Markdown templates
-- [US-012](spec/stories/US-012-local-filesystem-exporter.md) Filesystem output
-- [US-015](spec/stories/US-015-command-line-interface.md) CLI
-- [US-016](spec/stories/US-016-structured-configuration.md) Config file
-- [US-018](spec/stories/US-018-structured-logging-and-metrics.md) Logging
-- [US-019](spec/stories/US-019-atomic-writes-and-state-integrity.md) Atomic writes
+- [US-001](spec/stories/US-001-sign-in-with-clerk.md) through [US-008](spec/stories/US-008-enter-budget-lines.md)
+- [US-010](spec/stories/US-010-submit-approve-lock-budget.md), [US-011](spec/stories/US-011-revise-approved-budget.md)
+- [US-012](spec/stories/US-012-upload-mastrini.md) through [US-022](spec/stories/US-022-record-audit-events.md)
 
 ### Should have
 
-- [US-004](spec/stories/US-004-fetch-highlights-and-tags.md) Highlights and tags
-- [US-005](spec/stories/US-005-rate-limiting-and-backoff.md) Rate limits
-- [US-008](spec/stories/US-008-metadata-enrichment-and-url-cleaning.md) URL cleaning
-- [US-010](spec/stories/US-010-rss-atom-json-feed-generation.md) Feeds
-- [US-013](spec/stories/US-013-git-auto-commit-push.md) Git commit/push
-- [US-014](spec/stories/US-014-webhook-publishing.md) Webhooks
-- [US-017](spec/stories/US-017-github-actions-automation.md) GitHub Actions
-- [US-020](spec/stories/US-020-ghost-cms-publishing.md) Ghost
+- [US-009](spec/stories/US-009-import-budget-lines-from-csv.md) CSV budget import
+- [US-023](spec/stories/US-023-record-ai-run-metrics.md) AI run metrics
 
-### Could have
+### Not in Phase 1
 
-- [US-011](spec/stories/US-011-html-email-digest-formatting.md) HTML email digest
-- Social posts (Mastodon, Bluesky) — no story yet
-- Writing a `#published` tag back to Raindrop — no story yet
+- Live GL / bank feeds / payroll / payments
+- FatturaPA XML
+- Forecasting and capital allocation
+- Autonomous posting
 
-## 5. Sample config
+## 5. Locked stack (from the design spec)
 
-```yaml
-version: "1"
-
-auth:
-  token: "${RAINDROP_TOKEN}"
-
-source:
-  collections:
-    - name: "Articles"
-      id: 123456
-      include_children: false
-  sync:
-    mode: incremental # incremental | full
-    state_file: ".raindrop-publisher-state.json"
-
-filters:
-  include_tags: ["publish", "newsletter"]
-  exclude_tags: ["private", "draft"]
-  important_only: false
-  types: ["link", "article"]
-  query: ""
-
-transform:
-  clean_urls: true
-  sort_by: created_desc
-  group_by: tag
-  limit: 50
-
-outputs:
-  - type: markdown
-    mode: digest # digest | individual
-    template: "./templates/weekly-digest.md.hbs"
-    destination: "./content/posts/digest-{{ date }}.md"
-    on_conflict: overwrite
-
-  - type: feed
-    format: rss # rss | atom | json
-    destination: "./dist/feed.xml"
-    feed_metadata:
-      title: "My curated links"
-      description: "Weekly bookmarks from Raindrop.io"
-      link: "https://example.com"
-
-  - type: webhook
-    url: "${DISCORD_WEBHOOK_URL}"
-    mode: item
-```
+- Auth: Clerk
+- App: Next.js 16.3.x on Node 24.x, hosted on Vercel
+- DB: Neon Postgres (not Mongo)
+- Files: Vercel Blob
+- Email: Resend inbound
+- Agents: Strands TypeScript `@strands-agents/sdk@^1.13.0` over OpenRouter
+- Extractor: `openai/gpt-5.6-luna` (reasoning high)
+- Planner: `x-ai/grok-4.6`

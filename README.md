@@ -1,16 +1,28 @@
-# raindrop-publisher
+# Raindrop Finance
 
-`raindrop-publisher` is an automated publishing and syndication utility to extract, curate, transform, and publish bookmarks, collections, highlights, and annotations from [Raindrop.io](https://raindrop.io) to static site generators, markdown knowledge vaults (Obsidian), feeds (RSS/Atom/JSON), CMS platforms, and webhooks.
+AI-native corporate finance app: **corporate management**, **budgets** (one legal entity per version), **mastrini/fatture ingest**, and a **two-agent Strands graph** over **OpenRouter**.
 
-## Documentation
+Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
 
-- **[User stories](spec/stories/README.md)** — one file per story: title, `As a … I want to … so that …`, and testable acceptance criteria. This is the source of truth.
-- **[Product specification](USER_STORIES.md)** — vision, personas, epics, priority, and a sample config.
+## User stories
 
-## Key Features Planned
+- **[Stories](spec/stories/README.md)** — one file per story (`As a … I want to … so that …` and Given/When/Then criteria). Source of truth for Phase 1 behavior.
+- **[Product overview](USER_STORIES.md)** — vision, roles, epics, priority.
 
-- **Raindrop.io Integration**: Secure API token authentication, collection extraction, tag/highlight retrieval, rate limit handling, and incremental sync tracking.
-- **Rules & Transformation Engine**: Granular filtering by tags/collections/dates, URL cleaning, sorting, grouping, and metadata enrichment.
-- **Flexible Template Engine**: Markdown, MDX, HTML, RSS 2.0, Atom 1.0, and JSON Feed rendering with custom template support.
-- **Multi-target Exporters**: Local filesystem (Obsidian/Hugo/Astro/11ty), Git commit/push automation, CMS API publishing (Ghost), and webhooks.
-- **Developer-first CLI & Automation**: Structured YAML configuration, dry-run preview modes, CI/CD and GitHub Actions ready.
+Design and implementation plan live on branch `cursor/ai-native-finance-plan-f931`:
+
+- `docs/superpowers/specs/2026-08-15-ai-native-finance-design.md`
+- `docs/superpowers/plans/2026-08-15-ai-native-finance-mvp.md`
+
+## Locked decisions
+
+- Auth: Clerk
+- Budgets: one legal entity per version
+- Import: CSV and PDF mastrini; fatture via upload or email from registered senders
+- Agents: Amazon Strands TypeScript `@strands-agents/sdk@^1.13.0` — extractor (`openai/gpt-5.6-luna`, reasoning high) then planner Grok 4.6 (`x-ai/grok-4.6`)
+- Gateway: OpenRouter
+- Host: **Vercel** · App: **Next.js 16.3.x** · Runtime: **Node 24.x LTS** · DB: **Neon** · Email: **Resend** · Files: Vercel Blob
+
+## Status
+
+Planning. Application code is not scaffolded on this branch.
