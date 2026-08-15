@@ -6,7 +6,7 @@
 
 **Architecture:** Next.js App Router + Prisma/PostgreSQL + Clerk + Amazon Strands Graph (extractor → planner) over OpenRouter. Agents only write proposals. Humans apply. Approved/locked budgets are immutable.
 
-**Tech Stack:** Next.js 15, TypeScript, Prisma, PostgreSQL, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk`, `openai`, OpenRouter, Resend inbound webhook, Vercel Blob or S3.
+**Tech Stack:** Next.js 15 on **Vercel**, TypeScript, Prisma + **Neon** Postgres, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk`, `openai`, OpenRouter, **Resend** inbound, Vercel Blob.
 
 ## Global Constraints
 
@@ -20,7 +20,9 @@
 - LLM calls go through `createOpenRouterModel`; no direct provider SDKs except Strands `OpenAIModel`.
 - Exhaustive `switch` on budget status, document status, document kind, and roles (`never` default).
 - No inline imports.
-- Env: `DATABASE_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `OPENROUTER_API_KEY` (optional), `EXTRACTOR_MODEL_ID`, `PLANNER_MODEL_ID`, `INBOUND_WEBHOOK_SECRET`, `RESEND_API_KEY`, `BLOB_READ_WRITE_TOKEN`.
+- Host **Vercel**, DB **Neon**, email **Resend**. Do not introduce MongoDB.
+- Inbound webhook is thin: verify, persist, 202. Run the Strands graph asynchronously.
+- Env: `DATABASE_URL` (Neon pooled), `DIRECT_URL` (Neon unpooled), `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `OPENROUTER_API_KEY` (optional), `EXTRACTOR_MODEL_ID`, `PLANNER_MODEL_ID`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `BLOB_READ_WRITE_TOKEN`.
 
 ---
 
@@ -122,7 +124,7 @@ If the directory is not empty, scaffold into a temp folder and move files, prese
 - [ ] **Step 2: Add dependencies**
 
 ```bash
-npm install @prisma/client zod @clerk/nextjs @strands-agents/sdk openai pdf-parse
+npm install @prisma/client zod @clerk/nextjs @strands-agents/sdk openai pdf-parse resend @vercel/blob
 npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react tsx
 ```
 
@@ -146,14 +148,16 @@ npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react t
 - [ ] **Step 4: Write `.env.example`**
 
 ```bash
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/raindrop_finance?schema=public"
+# Neon: pooled for the app, unpooled for prisma migrate
+DATABASE_URL="postgresql://USER:PASS@ep-xxx-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require"
+DIRECT_URL="postgresql://USER:PASS@ep-xxx.eu-central-1.aws.neon.tech/neondb?sslmode=require"
 NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
 CLERK_SECRET_KEY=
 OPENROUTER_API_KEY=
 EXTRACTOR_MODEL_ID="openai/gpt-5.6-luna"
 PLANNER_MODEL_ID="openai/gpt-5.6-terra"
-INBOUND_WEBHOOK_SECRET=
 RESEND_API_KEY=
+RESEND_WEBHOOK_SECRET=
 BLOB_READ_WRITE_TOKEN=
 ```
 
@@ -379,8 +383,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum OrgRole {
@@ -724,10 +729,17 @@ export const db = globalForPrisma.prisma ?? new PrismaClient();
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = db;
 ```
 
-- [ ] **Step 3: Start Postgres (Docker) and push schema**
+- [ ] **Step 3: Point Prisma at Neon (or local Postgres) and push schema**
+
+Production/preview: Neon console → create project in `eu-central-1` → copy pooled `DATABASE_URL` and unpooled `DIRECT_URL`.
+
+Local fallback if Neon is unavailable:
 
 ```bash
 docker run -d --name raindrop-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=raindrop_finance -p 5432:5432 postgres:16
+```
+
+```bash
 npx prisma generate
 npx prisma db push
 ```
@@ -1006,7 +1018,7 @@ git commit -m "feat: CSV import for budget lines"
 
 - [ ] **Step 2: Implement exhaustive switch in `document-state.ts`**
 
-- [ ] **Step 3: `storage.ts` writes to local `tmp/blobs` in test/dev and Vercel Blob / S3 when tokens exist**
+- [ ] **Step 3: `storage.ts` writes to local `tmp/blobs` in test/dev and `@vercel/blob` when `BLOB_READ_WRITE_TOKEN` exists**
 
 - [ ] **Step 4: Upload route accepts `application/pdf`, `text/csv`, `text/plain`; max 15MB; creates `SourceDocument`**
 
@@ -1074,27 +1086,43 @@ git commit -m "feat: parse mastrini from CSV and PDF text"
   - `upsertSender({ orgId, email, allowedKind, legalEntityId? })`
   - `activateSender`, `revokeSender`
   - `isAllowedSender(orgId, email): boolean` — true only if status `active`
-  - `handleInboundWebhook(payload, signature)` — reject unknown From; store attachments as `SourceDocument` with `source=email`
+  - `handleInboundWebhook(request)` — verify Resend/Svix signature; fetch full email; reject unknown From; store attachments as `SourceDocument` with `source=email`; return 202 without running agents
 
 - [ ] **Step 1: Tests — pending sender cannot ingest; active can; revoked cannot; email normalized to lowercase**
 
 - [ ] **Step 2: Implement allowlist service + audit**
 
-- [ ] **Step 3: Webhook verifies `INBOUND_WEBHOOK_SECRET` (HMAC header). Payload shape (Resend-compatible):**
+- [ ] **Step 3: Implement Resend inbound (metadata webhook + fetch). Do not trust attachments on the webhook body.**
 
 ```typescript
-type InboundPayload = {
-  from: string;
-  to: string[];
-  subject?: string;
-  messageId: string;
-  attachments: Array<{ filename: string; contentType: string; contentBase64: string }>;
-};
+import { Resend } from "resend";
+import { NextResponse } from "next/server";
+
+export const maxDuration = 30;
+
+export async function POST(request: Request) {
+  const payload = await request.text();
+  const resend = new Resend(process.env.RESEND_API_KEY);
+  const event = resend.webhooks.verify({
+    payload,
+    headers: {
+      id: request.headers.get("svix-id") ?? "",
+      timestamp: request.headers.get("svix-timestamp") ?? "",
+      signature: request.headers.get("svix-signature") ?? "",
+    },
+    webhookSecret: process.env.RESEND_WEBHOOK_SECRET ?? "",
+  });
+  if (event.type !== "email.received") {
+    return NextResponse.json({ ok: true });
+  }
+  // Map event.data.to → Organization.inboundSlug. If From not active: rejected receipt, 202.
+  // Else: const email = await resend.emails.receiving.get({ id: event.data.email_id });
+  // Store pdf/csv attachments via putObject; create SourceDocument; enqueue graph; 202.
+  return NextResponse.json({ accepted: true }, { status: 202 });
+}
 ```
 
-Map `to` address `inbox+{inboundSlug}@...` → organization. If no match, 404. If From not active, create a rejected receipt (no agent run) and return 202.
-
-- [ ] **Step 4: Senders UI — add email, activate, revoke, show inbound address `inbox+{inboundSlug}@inbound.local`**
+- [ ] **Step 4: Senders UI — add email, activate, revoke, show Resend receiving address (`inbox+{inboundSlug}@<resend-domain>`)**
 
 - [ ] **Step 5: Commit**
 
@@ -1223,6 +1251,6 @@ git commit -m "docs: finalize Phase 1 runbook with document ingest demo"
 
 ## Self-review
 
-1. **Spec coverage:** Org, CoA, one-entity budgets, approval, CSV budget import, mastrini CSV/PDF, fatture upload/email, sender censimento, OpenRouter vs Vercel evaluation, Strands Graph, human apply, audit — Tasks 4–16.
+1. **Spec coverage:** Org, CoA, one-entity budgets, approval, CSV/PDF ingest, Resend inbound, Neon vs Mongo, Vercel host, OpenRouter, Strands Graph, human apply — Tasks 4–16 + spec §18.
 2. **Placeholders:** Fixture LLM path is explicit when `OPENROUTER_API_KEY` is missing. No TBD.
-3. **Type consistency:** `BudgetStatus`, `OrgRole`, `DocumentStatus`, `DocumentKind`, `AgentRole` shared from `src/types/finance.ts` and Prisma enums. Propose tools cannot call approve/lock/apply.
+3. **Type consistency:** `BudgetStatus`, `OrgRole`, `DocumentStatus`, `DocumentKind`, `AgentRole` shared from `src/types/finance.ts` and Prisma enums. Propose tools cannot call approve/lock/apply. Webhook never runs the graph inline.

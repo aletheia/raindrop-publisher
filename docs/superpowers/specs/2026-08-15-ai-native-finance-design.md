@@ -1,7 +1,7 @@
 # AI-Native Finance App — Design Spec
 
 **Date:** 2026-08-15  
-**Status:** Draft for review (rev 2)  
+**Status:** Draft for review (rev 3)  
 **Source inspiration:** [What building an AI-native finance function taught me](https://openai.com/index/building-an-ai-native-finance-function/) (Sarah Friar / OpenAI, Aug 10, 2026)  
 **Repo:** greenfield (`raindrop-publisher`)
 
@@ -29,6 +29,10 @@ This product applies that blueprint as software. Phase 1 starts with the workflo
 | LLM gateway | **OpenRouter** (see §9 evaluation vs Vercel AI Gateway) |
 | Extractor model | **GPT-5.6 Luna, reasoning high** → OpenRouter `openai/gpt-5.6-luna` + `reasoning.effort: high` |
 | Planner model | Stronger structured model, default **`openai/gpt-5.6-terra`** (env-overridable) |
+| Hosting | **Vercel** (Next.js App Router, preview deploys) |
+| Database | **Neon** (serverless Postgres) — not MongoDB (see §18) |
+| Email | **Resend** inbound + later transactional send |
+| Blobs | **Vercel Blob** (PDF/CSV originals) |
 
 ## 3. Goals
 
@@ -304,8 +308,8 @@ Finance sees a review screen: source preview, extracted table, planned actions. 
 └─────────────┬─────────────────────────────┬──────────────┘
               │                             │
               ▼                             ▼
-     PostgreSQL + Blob store      Strands Graph
-     (Prisma)                     extractor → planner
+     Neon Postgres + Vercel Blob      Strands Graph
+     (Prisma, pooled)                extractor → planner
                                           │
                                           ▼
                                    OpenRouter
@@ -313,21 +317,20 @@ Finance sees a review screen: source preview, extracted table, planned actions. 
                             openai/gpt-5.6-terra
               ▲
               │
-     Inbound webhook (Resend default; SES-compatible)
+     Resend email.received → verify → fetch attachments → enqueue
      From ∈ InboundSender.active
 ```
 
 **Stack**
 
-- Next.js 15 + TypeScript + Tailwind
-- PostgreSQL + Prisma
-- Clerk
-- Object storage: Vercel Blob or S3 (`STORAGE_DRIVER`)
-- Amazon Strands TS (`@strands-agents/sdk` + `openai`)
-- OpenRouter via Strands `OpenAIModel`
-- Inbound email: **Resend Inbound** webhook in Phase 1 (API shape documented so SES/SNS can replace it)
+- Host: **Vercel** (Next.js 15 App Router)
+- DB: **Neon** Postgres + Prisma (`DATABASE_URL` pooled, `DIRECT_URL` for migrations)
+- Auth: Clerk
+- Blobs: Vercel Blob
+- Agents: Amazon Strands TS over OpenRouter
+- Email: **Resend** Receiving (`email.received` is metadata-only; fetch body/attachments via SDK)
 
-**Why Resend for inbound (not SES yet):** one HTTPS webhook on the Next.js route is enough to prove censimento + attachment ingest. SES + S3 + SNS is the production-hardening option once volume or AWS colocation matters. The `InboundEmailService` interface stays provider-agnostic.
+Vercel hosting does **not** imply Vercel AI Gateway. Inference stays on OpenRouter (§9).
 
 ## 12. UI information architecture
 
@@ -388,12 +391,105 @@ Finance sees a review screen: source preview, extracted table, planned actions. 
 5. OpenRouter key required for live agents; fixtures if absent.
 6. Working title: **Raindrop Finance**.
 7. “gpt luna high” = OpenRouter `openai/gpt-5.6-luna` with `reasoning.effort: "high"`.
-8. Inbound provider in Phase 1 is Resend; interface allows SES later.
+8. Inbound: **Resend**. Host: **Vercel**. Database: **Neon**.
+9. Agent graph does not run inside the inbound webhook (verify + persist + 202, then process).
 
 ## 17. Open questions (non-blocking)
 
-1. Production inbound: stay on Resend or move to SES when going live?
-2. Planner default Terra vs Sol if extraction quality is weak?
-3. Fattura elettronica XML (FatturaPA) in Phase 1.1, or PDF/CSV only for now?
+1. Planner default Terra vs Sol if extraction quality is weak?
+2. Fattura elettronica XML (FatturaPA) in Phase 1.1, or PDF/CSV only for now?
 
-Default until answered: **Resend**, **Terra planner**, **PDF/CSV only** (XML parser is a later adapter on the same `SourceDocument` pipeline).
+Default until answered: **Terra planner**, **PDF/CSV only**.
+
+## 18. Infrastructure: Resend, Vercel, Neon vs Mongo
+
+These are three different layers. They compose; they are not alternatives to each other. The only real fork is **Neon vs Mongo**.
+
+```
+Vercel (host) ── Clerk (auth)
+     │
+     ├── Neon (system of record)
+     ├── Vercel Blob (files)
+     ├── Resend (inbound fatture + later outbound mail)
+     └── OpenRouter (LLM) via Strands
+```
+
+### 18.1 Resend — keep
+
+Resend is the inbound (and later outbound) mail plane, not a database.
+
+| Pros | Cons |
+| --- | --- |
+| First-class Next.js/Vercel webhooks; Svix-signed | `email.received` payload is **metadata only** — must `resend.emails.receiving.get()` for body and attachments |
+| Receiving addresses (`@*.resend.app` or custom domain) | Public HTTPS required (Vercel prod URL; ngrok/CLI listen in dev) |
+| Same vendor later for “budget approved” mail | Not an ESP for marketing blasts |
+| TypeScript SDK; allowlist stays in *our* DB | Attachment size/type limits — enforce 15MB / pdf+csv in app |
+
+**Inbound sequence (required):**
+
+1. Resend POSTs `email.received` to `/api/inbound/email`.
+2. Verify signature. Map `to` → org via `inboundSlug`.
+3. If From ∉ active `InboundSender`, persist a rejected receipt, return 202. No fetch of attachments for unknown senders if we can avoid it; if we already fetched, do not run agents.
+4. Fetch attachments, store in Vercel Blob, create `SourceDocument`.
+5. Return **202 immediately**. Enqueue Strands Graph (`after()` / queue). Do not run Luna+Terra inside the webhook — Vercel timeouts + Resend retries would double-charge tokens.
+
+SES remains a later swap behind `InboundEmailService`. Not needed while Resend + Vercel is the host.
+
+### 18.2 Vercel — keep as host
+
+Vercel is the application runtime, not the LLM gateway and not the ledger.
+
+| Pros | Cons |
+| --- | --- |
+| Native Next.js, preview URLs per PR | Serverless timeouts — long Strands graphs need `maxDuration` + async enqueue |
+| Neon marketplace + branch-per-preview | Cold starts; use Neon pooled URL |
+| Clerk, Resend, Blob, env (`vercel env pull`) | Not ideal as a long-running worker farm |
+| Region pin next to Neon (e.g. `fra1` + Neon eu-central) for Italian data | Fluid/background still cheaper than standing up ECS for Phase 1 |
+
+**Do not** move inference to Vercel AI Gateway just because we host here (§9).  
+**Do** set `maxDuration` on `/api/documents/process` (e.g. 60–300s) and keep the webhook thin.
+
+### 18.3 Neon vs Mongo — choose Neon
+
+The product is a **relational finance system**: hierarchies, unique budget lines, immutable versions, multi-table apply, foreign keys, audit. That is Postgres’s home turf. Mongo can store JSON well; it is the wrong system of record for money.
+
+| Need in this app | Neon (Postgres) | MongoDB Atlas |
+| --- | --- | --- |
+| Org → entity → dept → cost center | Foreign keys, `ON DELETE` guards | Manual refs; easy to orphan |
+| Unique `(budgetId, accountId, costCenterId)` | Native unique index | Unique index possible; no relational join to validate ids |
+| Apply plan = invoice + ledger + audit **or nothing** | `BEGIN`/`COMMIT` is the default | Multi-doc transactions exist but are heavier and easy to skip |
+| Budget status machine | `CHECK` / app + row lock | App-only; easier to get torn writes |
+| Extraction / ActionPlan JSON | `JSONB` + GIN if needed | Natural documents |
+| Unbounded lines per budget / mastrino | Child tables | Must **reference**, not embed (16MB / unbounded-array anti-pattern) |
+| Prisma / migrations | First-class | Prisma Mongo is a subset (no joins, weaker migrate) |
+| Vercel serverless connections | Pooled `-pooler.neon.tech` + `DIRECT_URL` | Driver pooling; still watch connection storms |
+| Preview isolation | **Database branching** per Vercel preview | Separate cluster/DB per env (clumsier) |
+| Scale-to-zero / idle cost | Neon compute scales to zero | Atlas M0 is free but does not scale compute the same way |
+| Portability | Any Postgres later (RDS, Cloud SQL) | Rewrite data layer to leave Atlas |
+| Compliance story for finance | Rows, constraints, SQL audit queries | Doable with validation + transactions; more app discipline |
+
+**What Mongo would get right:** `Extraction.payloadJson` and `ActionPlan.payloadJson` are document-shaped. Agent output schemas will churn. Atlas Search is nice for “find this fattura text.”
+
+**Why that is not enough:** those payloads are already modeled as `Json`/`JSONB` on Postgres. We do not need a second database in Phase 1 to store JSON. Embedding budget lines or ledger movements inside a parent document would violate Mongo’s own embed-vs-reference rule (unbounded children, independent query, 16MB risk). Referencing them recreates SQL tables without SQL guarantees.
+
+**Hybrid (Neon + Mongo)** — Neon for money, Mongo for documents — adds ops cost and dual transactions for no Phase 1 gain. Revisit only if we add a large unstructured corpus (thousands of PDFs with Atlas Vector Search) that Neon `pgvector` cannot cover.
+
+**Recommendation: Neon only.**
+
+Prisma setup:
+
+```
+DATABASE_URL=postgresql://...@ep-xxx-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require
+DIRECT_URL=postgresql://...@ep-xxx.eu-central-1.aws.neon.tech/neondb?sslmode=require
+```
+
+`schema.prisma` `datasource.db.url` = `DATABASE_URL`; `directUrl` = `DIRECT_URL`. Prefer the Neon serverless adapter for transactions on Vercel (`@prisma/adapter-neon` + WebSockets). Local Docker Postgres remains valid for offline tests.
+
+### 18.4 Decision
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Email | **Resend** | Inbound fatture + future mail; Vercel-native; thin webhook |
+| Host | **Vercel** | Next.js, previews, Blob, Clerk; keep OpenRouter for models |
+| Database | **Neon** | Relational integrity for money; branching; JSONB for agent payloads |
+| Not chosen | **MongoDB** | Wrong primary model for ledgers/budgets; JSON already fits Neon |

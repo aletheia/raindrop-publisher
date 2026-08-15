@@ -11,6 +11,7 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 - Import: CSV and PDF mastrini; fatture via upload or email from registered senders
 - Agents: Amazon Strands TypeScript — extractor (`openai/gpt-5.6-luna`, reasoning high) then structured planner (`openai/gpt-5.6-terra`)
 - Gateway: OpenRouter (evaluated against Vercel AI Gateway in the spec)
+- Host: **Vercel** · DB: **Neon** (not Mongo) · Email: **Resend** · Files: Vercel Blob
 
 ## Docs
 
@@ -19,4 +20,4 @@ Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/ind
 
 ## Status
 
-Planning (rev 2). Application code is not scaffolded yet — follow the implementation plan to build.
+Planning (rev 3). Application code is not scaffolded yet — follow the implementation plan to build.
