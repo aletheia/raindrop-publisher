@@ -2,20 +2,25 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship a Next.js app where a finance team can model a corporation and create, enter, submit, and approve budgets—with AI-assisted drafts and human-owned approvals—aligned to the Phase 1 design in `docs/superpowers/specs/2026-08-15-ai-native-finance-design.md`.
+**Goal:** Ship a Next.js app where a finance team can model a corporation, create/enter/approve budgets (one legal entity per version), import CSV/PDF mastrini and fatture, receive invoices from registered senders, and review Strands agent proposals—aligned to `docs/superpowers/specs/2026-08-15-ai-native-finance-design.md`.
 
-**Architecture:** Next.js App Router + Prisma/PostgreSQL domain services + Clerk auth + Vercel AI SDK for structured budget drafts. Mutations go through server actions with RBAC and audit logging. Approved/locked budget versions are immutable; revisions clone to new drafts.
+**Architecture:** Next.js App Router + Prisma/PostgreSQL + Clerk + Amazon Strands Graph (extractor → planner) over OpenRouter. Agents only write proposals. Humans apply. Approved/locked budgets are immutable.
 
-**Tech Stack:** Next.js 15, TypeScript, Prisma, PostgreSQL, Clerk, Zod, Tailwind CSS, Vitest, Playwright (smoke), Vercel AI SDK / OpenAI.
+**Tech Stack:** Next.js 15, TypeScript, Prisma, PostgreSQL, Clerk, Zod, Tailwind CSS, Vitest, `@strands-agents/sdk`, `openai`, OpenRouter, Resend inbound webhook, Vercel Blob or S3.
 
 ## Global Constraints
 
-- Follow the design spec Phase 1 only (no GL actuals, forecasting, or capital allocation UI).
+- Follow the design spec Phase 1 only (no live GL, forecasting, or capital allocation UI).
 - Money stored as integer minor units; display via shared `formatMoney`.
-- AI never transitions budget status; only humans approve/lock.
-- Exhaustive `switch` on budget status and roles (TypeScript `never` default).
+- Default reporting currency **EUR**; USD allowed.
+- One `legalEntityId` per `BudgetVersion`.
+- AI never transitions budget status and never sets a document to `applied`.
+- Extractor model: `openai/gpt-5.6-luna` with `reasoning.effort: "high"`.
+- Planner model: `openai/gpt-5.6-terra` unless `PLANNER_MODEL_ID` is set.
+- LLM calls go through `createOpenRouterModel`; no direct provider SDKs except Strands `OpenAIModel`.
+- Exhaustive `switch` on budget status, document status, document kind, and roles (`never` default).
 - No inline imports.
-- Env: `DATABASE_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `OPENAI_API_KEY` (optional for AI).
+- Env: `DATABASE_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `OPENROUTER_API_KEY` (optional), `EXTRACTOR_MODEL_ID`, `PLANNER_MODEL_ID`, `INBOUND_WEBHOOK_SECRET`, `RESEND_API_KEY`, `BLOB_READ_WRITE_TOKEN`.
 
 ---
 
@@ -37,15 +42,22 @@ apps/web/                          # or repo root if single package — use repo
       budgets/page.tsx
       budgets/new/page.tsx
       budgets/[id]/page.tsx
+      documents/page.tsx
+      documents/[id]/page.tsx
+      settings/senders/page.tsx
       approvals/page.tsx
-      api/ai/budget-draft/route.ts
+      api/inbound/email/route.ts
+      api/documents/upload/route.ts
     components/
       org/EntityTree.tsx
       org/AccountTable.tsx
       budgets/BudgetGrid.tsx
       budgets/BudgetStatusBadge.tsx
-      budgets/AiAssistPanel.tsx
       budgets/SubmitBar.tsx
+      documents/DocumentDropzone.tsx
+      documents/ExtractionReview.tsx
+      documents/ActionPlanReview.tsx
+      senders/SenderTable.tsx
     lib/
       db.ts
       money.ts
@@ -53,18 +65,38 @@ apps/web/                          # or repo root if single package — use repo
       audit.ts
       permissions.ts
       budget-state.ts
+      document-state.ts
+      csv-budget.ts
+      csv-mastrino.ts
+      pdf-text.ts
     server/
       org-service.ts
       budget-service.ts
       approval-service.ts
-      ai-budget-assist.ts
+      document-service.ts
+      allowlist-service.ts
+      inbound-email-service.ts
+      invoice-service.ts
+      ledger-service.ts
+      storage.ts
+    agents/
+      openrouter-model.ts
+      schemas.ts
+      extractor-agent.ts
+      planner-agent.ts
+      document-graph.ts
+      tools/propose-actions.ts
     types/
       finance.ts
   tests/
     unit/money.test.ts
     unit/budget-state.test.ts
     unit/permissions.test.ts
+    unit/csv-mastrino.test.ts
+    unit/document-state.test.ts
+    unit/allowlist.test.ts
     integration/budget-service.test.ts
+    integration/document-graph.test.ts
 ```
 
 ---
@@ -90,8 +122,8 @@ If the directory is not empty, scaffold into a temp folder and move files, prese
 - [ ] **Step 2: Add dependencies**
 
 ```bash
-npm install @prisma/client zod clerk @clerk/nextjs ai @ai-sdk/openai decimal.js
-npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react
+npm install @prisma/client zod @clerk/nextjs @strands-agents/sdk openai pdf-parse
+npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react tsx
 ```
 
 - [ ] **Step 3: Add scripts to `package.json`**
@@ -117,7 +149,12 @@ npm install -D prisma vitest @vitejs/plugin-react jsdom @testing-library/react
 DATABASE_URL="postgresql://postgres:postgres@localhost:5432/raindrop_finance?schema=public"
 NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
 CLERK_SECRET_KEY=
-OPENAI_API_KEY=
+OPENROUTER_API_KEY=
+EXTRACTOR_MODEL_ID="openai/gpt-5.6-luna"
+PLANNER_MODEL_ID="openai/gpt-5.6-terra"
+INBOUND_WEBHOOK_SECRET=
+RESEND_API_KEY=
+BLOB_READ_WRITE_TOKEN=
 ```
 
 - [ ] **Step 5: Replace root `README.md` with project overview**
@@ -181,6 +218,19 @@ export type OrgRole = "owner" | "finance_admin" | "budget_owner" | "viewer";
 export type BudgetStatus = "draft" | "submitted" | "approved" | "locked" | "archived";
 export type AccountType = "expense" | "revenue" | "other";
 export type LineProvenance = "manual" | "import" | "ai_draft";
+export type DocumentKind = "mastrino" | "invoice" | "unknown";
+export type DocumentSource = "upload" | "email";
+export type DocumentStatus =
+  | "received"
+  | "extracting"
+  | "extracted"
+  | "planned"
+  | "needs_review"
+  | "applied"
+  | "rejected"
+  | "failed";
+export type SenderStatus = "pending" | "active" | "revoked";
+export type AgentRole = "extractor" | "planner";
 
 export type BudgetStatusEvent =
   | { type: "submit" }
@@ -360,10 +410,45 @@ enum LineProvenance {
   ai_draft
 }
 
+enum DocumentKind {
+  mastrino
+  invoice
+  unknown
+}
+
+enum DocumentSource {
+  upload
+  email
+}
+
+enum DocumentStatus {
+  received
+  extracting
+  extracted
+  planned
+  needs_review
+  applied
+  rejected
+  failed
+}
+
+enum SenderStatus {
+  pending
+  active
+  revoked
+}
+
+enum SenderAllowedKind {
+  invoice
+  mastrino
+  any
+}
+
 model Organization {
   id                String   @id @default(cuid())
   name              String
-  reportingCurrency String   @default("USD")
+  reportingCurrency String   @default("EUR")
+  inboundSlug       String   @unique
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
@@ -372,6 +457,10 @@ model Organization {
   accounts      Account[]
   fiscalYears   FiscalYear[]
   budgets       BudgetVersion[]
+  senders       InboundSender[]
+  documents     SourceDocument[]
+  invoices      Invoice[]
+  ledgerEntries LedgerEntry[]
   auditEvents   AuditEvent[]
   aiRuns        AiAssistRun[]
 }
@@ -386,6 +475,10 @@ model LegalEntity {
   organization Organization @relation(fields: [organizationId], references: [id])
   departments  Department[]
   budgets      BudgetVersion[]
+  senders      InboundSender[]
+  documents    SourceDocument[]
+  invoices     Invoice[]
+  ledgerEntries LedgerEntry[]
 
   @@unique([organizationId, code])
 }
@@ -522,6 +615,100 @@ model AiAssistRun {
   createdAt      DateTime @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id])
+}
+
+model InboundSender {
+  id             String            @id @default(cuid())
+  organizationId String
+  email          String
+  displayName    String?
+  status         SenderStatus      @default(pending)
+  allowedKind    SenderAllowedKind @default(any)
+  legalEntityId  String?
+  createdAt      DateTime          @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  legalEntity  LegalEntity? @relation(fields: [legalEntityId], references: [id])
+
+  @@unique([organizationId, email])
+}
+
+model SourceDocument {
+  id             String         @id @default(cuid())
+  organizationId String
+  legalEntityId  String?
+  kind           DocumentKind   @default(unknown)
+  source         DocumentSource
+  status         DocumentStatus @default(received)
+  fileName       String
+  mimeType       String
+  sha256         String
+  storageKey     String
+  fromEmail      String?
+  messageId      String?
+  createdAt      DateTime       @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  legalEntity  LegalEntity? @relation(fields: [legalEntityId], references: [id])
+  extractions  Extraction[]
+  plans        ActionPlan[]
+}
+
+model Extraction {
+  id             String   @id @default(cuid())
+  documentId     String
+  schemaVersion  String
+  payloadJson    Json
+  model          String
+  costUsdMicros  Int?
+  createdAt      DateTime @default(now())
+
+  document SourceDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+}
+
+model ActionPlan {
+  id            String   @id @default(cuid())
+  documentId    String
+  payloadJson   Json
+  model         String
+  status        String   @default("proposed")
+  createdAt     DateTime @default(now())
+
+  document SourceDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+}
+
+model Invoice {
+  id             String   @id @default(cuid())
+  organizationId String
+  legalEntityId  String
+  documentId     String?
+  number         String
+  issuedOn       DateTime
+  counterparty   String
+  vatNumber      String?
+  totalMinor     Int
+  taxMinor       Int
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  legalEntity  LegalEntity  @relation(fields: [legalEntityId], references: [id])
+}
+
+model LedgerEntry {
+  id             String   @id @default(cuid())
+  organizationId String
+  legalEntityId  String
+  documentId     String?
+  accountId      String?
+  accountCode    String
+  bookedOn       DateTime
+  description    String
+  debitMinor     Int      @default(0)
+  creditMinor    Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  legalEntity  LegalEntity  @relation(fields: [legalEntityId], references: [id])
 }
 ```
 
@@ -681,43 +868,101 @@ git commit -m "feat: budget submit, approve, reject, and lock workflow"
 
 ---
 
-### Task 9: AI budget draft assist
+### Task 9: OpenRouter model factory + Strands extractor/planner stubs
 
 **Files:**
-- Create: `src/server/ai-budget-assist.ts`, `src/app/api/ai/budget-draft/route.ts`, `src/components/budgets/AiAssistPanel.tsx`
+- Create: `src/agents/openrouter-model.ts`, `src/agents/schemas.ts`, `tests/unit/openrouter-model.test.ts`
 
 **Interfaces:**
 - Produces:
-  - `proposeBudgetLines({ brief, accounts, costCenters, totalMinor?, currency }): ProposedLine[]`
-  - API route returns proposals; client applies into draft grid only after user confirm
-  - Logs `AiAssistRun` with outcome `proposed | accepted | discarded`
+  - `createOpenRouterModel(role: "extractor" | "planner"): OpenAIModel`
+  - Zod schemas: `MastrinoExtractionSchema`, `InvoiceExtractionSchema`, `ActionPlanSchema`
+  - If `OPENROUTER_API_KEY` is unset, `isLlmEnabled()` is false (callers use fixtures)
 
-- [ ] **Step 1: Define Zod schema for structured output**
+- [ ] **Step 1: Write failing test that extractor model id defaults to `openai/gpt-5.6-luna` and planner to `openai/gpt-5.6-terra`**
 
 ```typescript
-const proposalSchema = z.object({
-  lines: z.array(
-    z.object({
-      accountCode: z.string(),
-      costCenterCode: z.string(),
-      amountMinor: z.number().int().nonnegative(),
-      notes: z.string().optional(),
-    }),
-  ),
-  rationale: z.string(),
+import { describe, expect, it } from "vitest";
+import { resolveModelConfig } from "@/agents/openrouter-model";
+
+describe("resolveModelConfig", () => {
+  it("uses Luna high for extractor", () => {
+    const cfg = resolveModelConfig("extractor", {});
+    expect(cfg.modelId).toBe("openai/gpt-5.6-luna");
+    expect(cfg.params).toEqual({ reasoning: { effort: "high" } });
+    expect(cfg.baseURL).toBe("https://openrouter.ai/api/v1");
+  });
+
+  it("uses Terra for planner", () => {
+    const cfg = resolveModelConfig("planner", {});
+    expect(cfg.modelId).toBe("openai/gpt-5.6-terra");
+  });
 });
 ```
 
-- [ ] **Step 2: Implement `proposeBudgetLines` with `@ai-sdk/openai` `generateObject`; if `OPENAI_API_KEY` missing, return deterministic stub proposals for local demos**
+- [ ] **Step 2: Run — expect FAIL**
 
-- [ ] **Step 3: AiAssistPanel — textarea brief, “Generate draft”, preview table, “Apply to budget” (sets provenance `ai_draft`)**
+- [ ] **Step 3: Implement**
 
-- [ ] **Step 4: Ensure apply is blocked when budget is not `draft`**
+```typescript
+import { OpenAIModel } from "@strands-agents/sdk/models/openai";
+import type { AgentRole } from "@/types/finance";
 
-- [ ] **Step 5: Commit**
+export type ModelConfig = {
+  modelId: string;
+  baseURL: string;
+  params: Record<string, unknown>;
+};
+
+export function resolveModelConfig(
+  role: AgentRole,
+  env: NodeJS.Dict<string>,
+): ModelConfig {
+  switch (role) {
+    case "extractor":
+      return {
+        modelId: env.EXTRACTOR_MODEL_ID ?? "openai/gpt-5.6-luna",
+        baseURL: "https://openrouter.ai/api/v1",
+        params: { reasoning: { effort: "high" } },
+      };
+    case "planner":
+      return {
+        modelId: env.PLANNER_MODEL_ID ?? "openai/gpt-5.6-terra",
+        baseURL: "https://openrouter.ai/api/v1",
+        params: { reasoning: { effort: "medium" } },
+      };
+    default: {
+      const _exhaustive: never = role;
+      return _exhaustive;
+    }
+  }
+}
+
+export function isLlmEnabled(env: NodeJS.Dict<string> = process.env): boolean {
+  return Boolean(env.OPENROUTER_API_KEY);
+}
+
+export function createOpenRouterModel(role: AgentRole): OpenAIModel {
+  const cfg = resolveModelConfig(role, process.env);
+  return new OpenAIModel({
+    api: "chat",
+    apiKey: process.env.OPENROUTER_API_KEY ?? "missing",
+    clientConfig: { baseURL: cfg.baseURL },
+    modelId: cfg.modelId,
+    params: cfg.params,
+  });
+}
+```
+
+Add `export type AgentRole = "extractor" | "planner"` to `src/types/finance.ts`.
+
+- [ ] **Step 4: Add Zod schemas in `src/agents/schemas.ts`** — `MastrinoExtractionSchema` (movements with accountCode, bookedOn, description, debitMinor, creditMinor, citation), `InvoiceExtractionSchema` (number, issuedOn, counterparty, vatNumber, lines, totalMinor, taxMinor), `ActionPlanSchema` (actions discriminated union: `propose_ledger_entries` | `propose_invoice` | `propose_budget_lines` | `propose_new_account` | `flag_exception` | `request_human_review`).
+
+- [ ] **Step 5: Run tests — expect PASS; commit**
 
 ```bash
-git commit -m "feat: AI-assisted budget line proposals with human apply"
+git add src/agents src/types/finance.ts tests/unit/openrouter-model.test.ts
+git commit -m "feat: OpenRouter model factory for Strands extractor and planner"
 ```
 
 ---
@@ -746,42 +991,238 @@ git commit -m "feat: CSV import for budget lines"
 
 ---
 
-### Task 11: README polish, seed demo path, and smoke verification
+### Task 11: Document state machine + storage + upload
 
 **Files:**
-- Modify: `README.md`, `prisma/seed.ts`
+- Create: `src/lib/document-state.ts`, `src/server/storage.ts`, `src/server/document-service.ts`, `src/app/documents/page.tsx`, `src/app/api/documents/upload/route.ts`, `src/components/documents/DocumentDropzone.tsx`, `tests/unit/document-state.test.ts`
 
-- [ ] **Step 1: Document demo script:** seed → sign in → open seeded draft → AI assist → submit → approve
+**Interfaces:**
+- Produces:
+  - `transitionDocumentStatus(current, event): DocumentStatus`
+  - `putObject({ bytes, mime, fileName }): { storageKey, sha256 }`
+  - `createUploadedDocument({ orgId, kind?, file, actor })`
 
-- [ ] **Step 2: Run `npm run build` and `npm test` — fix failures**
+- [ ] **Step 1: Tests — received→extracting→extracted→planned→needs_review; reject from needs_review; apply only from needs_review; illegal apply from received throws**
 
-- [ ] **Step 3: Manual checklist**
+- [ ] **Step 2: Implement exhaustive switch in `document-state.ts`**
 
-  - [ ] Create org structure
-  - [ ] Create budget version
-  - [ ] Enter lines manually
-  - [ ] Import CSV
-  - [ ] AI propose + apply
-  - [ ] Submit / approve / lock
-  - [ ] Confirm approved budget rejects edits
+- [ ] **Step 3: `storage.ts` writes to local `tmp/blobs` in test/dev and Vercel Blob / S3 when tokens exist**
+
+- [ ] **Step 4: Upload route accepts `application/pdf`, `text/csv`, `text/plain`; max 15MB; creates `SourceDocument`**
+
+- [ ] **Step 5: `/documents` dropzone labeled Mastrini / Fatture**
+
+- [ ] **Step 6: Commit**
+
+```bash
+git commit -m "feat: document upload and status machine"
+```
+
+---
+
+### Task 12: CSV/PDF mastrino parsers
+
+**Files:**
+- Create: `src/lib/csv-mastrino.ts`, `src/lib/pdf-text.ts`, `tests/unit/csv-mastrino.test.ts`
+- Fixture: `tests/fixtures/mastrino-sample.csv`
+
+**Interfaces:**
+- Produces:
+  - `parseMastrinoCsv(text): MastrinoRow[]`
+  - `extractPdfText(bytes): string`
+- CSV headers (IT or EN): `conto|account_code`, `data|date`, `descrizione|description`, `dare|debit`, `avere|credit`
+
+- [ ] **Step 1: Write fixture and failing tests**
+
+```csv
+conto,data,descrizione,dare,avere
+6100,2026-01-15,Cancelleria,120.00,0
+```
+
+```typescript
+import { parseMastrinoCsv } from "@/lib/csv-mastrino";
+
+it("parses Italian debit/credit columns to minor units", () => {
+  const rows = parseMastrinoCsv(sample);
+  expect(rows[0]).toMatchObject({
+    accountCode: "6100",
+    debitMinor: 12000,
+    creditMinor: 0,
+  });
+});
+```
+
+- [ ] **Step 2: Implement parser using `parseMoneyToMinor`; reject rows missing both dare and avere**
+
+- [ ] **Step 3: `extractPdfText` wraps `pdf-parse`; empty text is allowed (extractor will use filename + stub)**
 
 - [ ] **Step 4: Commit**
 
 ```bash
-git commit -m "docs: finalize Phase 1 runbook and demo seed"
+git commit -m "feat: parse mastrini from CSV and PDF text"
+```
+
+---
+
+### Task 13: Censimento mittenti + inbound email
+
+**Files:**
+- Create: `src/server/allowlist-service.ts`, `src/server/inbound-email-service.ts`, `src/app/settings/senders/page.tsx`, `src/app/api/inbound/email/route.ts`, `src/components/senders/SenderTable.tsx`, `tests/unit/allowlist.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `upsertSender({ orgId, email, allowedKind, legalEntityId? })`
+  - `activateSender`, `revokeSender`
+  - `isAllowedSender(orgId, email): boolean` — true only if status `active`
+  - `handleInboundWebhook(payload, signature)` — reject unknown From; store attachments as `SourceDocument` with `source=email`
+
+- [ ] **Step 1: Tests — pending sender cannot ingest; active can; revoked cannot; email normalized to lowercase**
+
+- [ ] **Step 2: Implement allowlist service + audit**
+
+- [ ] **Step 3: Webhook verifies `INBOUND_WEBHOOK_SECRET` (HMAC header). Payload shape (Resend-compatible):**
+
+```typescript
+type InboundPayload = {
+  from: string;
+  to: string[];
+  subject?: string;
+  messageId: string;
+  attachments: Array<{ filename: string; contentType: string; contentBase64: string }>;
+};
+```
+
+Map `to` address `inbox+{inboundSlug}@...` → organization. If no match, 404. If From not active, create a rejected receipt (no agent run) and return 202.
+
+- [ ] **Step 4: Senders UI — add email, activate, revoke, show inbound address `inbox+{inboundSlug}@inbound.local`**
+
+- [ ] **Step 5: Commit**
+
+```bash
+git commit -m "feat: register inbound senders and ingest emailed invoices"
+```
+
+---
+
+### Task 14: Strands Graph — extractor then planner
+
+**Files:**
+- Create: `src/agents/extractor-agent.ts`, `src/agents/planner-agent.ts`, `src/agents/document-graph.ts`, `src/agents/tools/propose-actions.ts`, `tests/integration/document-graph.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `runDocumentGraph(documentId): { extractionId, planId }`
+  - Extractor: `Agent` with `createOpenRouterModel("extractor")` + `structuredOutputSchema` for mastrino or invoice
+  - Planner: `Agent` with `createOpenRouterModel("planner")` + propose-only tools + `ActionPlanSchema`
+  - Graph: `new Graph({ nodes: [extractor, planner], edges: [["extractor", "planner"]] })`
+
+- [ ] **Step 1: Integration test with `isLlmEnabled() === false` uses fixture extraction + fixture plan; asserts no Invoice/LedgerEntry/BudgetLine rows are created**
+
+- [ ] **Step 2: Implement propose tools — each tool appends to an in-memory plan array; none call Prisma write models except `Extraction` and `ActionPlan`**
+
+```typescript
+import { tool } from "@strands-agents/sdk";
+import { z } from "zod";
+
+export const proposeInvoiceTool = tool({
+  name: "propose_invoice",
+  description: "Propose an invoice record. Does not post it.",
+  inputSchema: z.object({
+    number: z.string(),
+    issuedOn: z.string(),
+    counterparty: z.string(),
+    totalMinor: z.number().int(),
+    taxMinor: z.number().int(),
+  }),
+  callback: (input) => JSON.stringify({ ok: true, action: "propose_invoice", input }),
+});
+```
+
+Same pattern for `propose_ledger_entries`, `propose_budget_lines`, `propose_new_account`, `flag_exception`, `request_human_review`.
+
+- [ ] **Step 3: Wire Graph invoke after upload/email when document is `received`. Transition statuses via `document-state`. Persist `AiAssistRun` for both nodes (model, cost if present).**
+
+- [ ] **Step 4: Live path (key present): extractor prompt includes PDF/CSV text + org account codes. Planner prompt includes extraction JSON + open draft budgets + cost centers.**
+
+- [ ] **Step 5: Commit**
+
+```bash
+git commit -m "feat: Strands graph extracts documents and plans propose-only actions"
+```
+
+---
+
+### Task 15: Human apply — invoices, ledger, budget lines
+
+**Files:**
+- Create: `src/server/invoice-service.ts`, `src/server/ledger-service.ts`, `src/app/documents/[id]/page.tsx`, `src/components/documents/ExtractionReview.tsx`, `src/components/documents/ActionPlanReview.tsx`
+- Modify: `src/app/approvals/page.tsx`
+
+**Interfaces:**
+- Produces:
+  - `applyActionPlan(planId, actor)` — only `finance_admin`/`owner`; only from `needs_review`
+  - `rejectActionPlan(planId, actor, comment)`
+  - Apply of `propose_budget_lines` refuses unless target budget status is `draft`
+
+- [ ] **Step 1: Tests — apply creates Invoice + LedgerEntry; apply budget lines on approved budget throws; reject leaves no finance rows**
+
+- [ ] **Step 2: Implement services + review UI (source | extract | plan)**
+
+- [ ] **Step 3: Approvals page also lists documents in `needs_review`**
+
+- [ ] **Step 4: Commit**
+
+```bash
+git commit -m "feat: human apply of invoice and mastrino action plans"
+```
+
+---
+
+### Task 16: README, seed, and smoke verification
+
+**Files:**
+- Modify: `README.md`, `prisma/seed.ts`
+
+- [ ] **Step 1: Seed demo org (EUR), 1 entity, accounts, FY, draft budget, active sender `fornitori@example.com`, sample mastrino CSV**
+
+- [ ] **Step 2: Document demo:** seed → sign in → create budget → upload mastrino → review plan → apply → email webhook with allowlisted From → submit/approve budget
+
+- [ ] **Step 3: Run `npm run build` and `npm test` — fix failures**
+
+- [ ] **Step 4: Manual checklist**
+
+  - [ ] Create org structure
+  - [ ] Create budget version for one legal entity
+  - [ ] Enter lines manually + budget CSV
+  - [ ] Upload mastrino CSV/PDF
+  - [ ] Upload fattura PDF
+  - [ ] Register/activate/revoke sender
+  - [ ] Inbound email from unknown sender rejected
+  - [ ] Inbound email from active sender creates document
+  - [ ] Extractor + planner produce a reviewable plan
+  - [ ] Apply / reject
+  - [ ] Submit / approve / lock budget
+  - [ ] Approved budget rejects edits
+
+- [ ] **Step 5: Commit**
+
+```bash
+git commit -m "docs: finalize Phase 1 runbook with document ingest demo"
 ```
 
 ---
 
 ## Phase 2+ backlog (out of this plan)
 
-- Actuals import table + budget-vs-actual reconciliation view (essay screenshot path).
+- Treat applied mastrini as GL actuals; budget-vs-actual view.
+- FatturaPA XML adapter on the same `SourceDocument` pipeline.
+- SES/SNS inbound replacing Resend.
 - Exception queue with AI variance narratives and finance sign-off.
 - Continuous forecast scenarios.
 - Capital allocation curves.
 
 ## Self-review
 
-1. **Spec coverage:** Org hierarchy, CoA, budgets, approval, AI draft, audit, CSV — covered in Tasks 4–10. Metrics instrumentation via `AiAssistRun` in Task 9.
-2. **Placeholders:** None intentional; stub AI path is explicit for missing API key.
-3. **Type consistency:** `BudgetStatus` / `OrgRole` shared from `src/types/finance.ts` and mirrored in Prisma enums.
+1. **Spec coverage:** Org, CoA, one-entity budgets, approval, CSV budget import, mastrini CSV/PDF, fatture upload/email, sender censimento, OpenRouter vs Vercel evaluation, Strands Graph, human apply, audit — Tasks 4–16.
+2. **Placeholders:** Fixture LLM path is explicit when `OPENROUTER_API_KEY` is missing. No TBD.
+3. **Type consistency:** `BudgetStatus`, `OrgRole`, `DocumentStatus`, `DocumentKind`, `AgentRole` shared from `src/types/finance.ts` and Prisma enums. Propose tools cannot call approve/lock/apply.

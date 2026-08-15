@@ -1,7 +1,7 @@
 # AI-Native Finance App — Design Spec
 
 **Date:** 2026-08-15  
-**Status:** Draft for review  
+**Status:** Draft for review (rev 2)  
 **Source inspiration:** [What building an AI-native finance function taught me](https://openai.com/index/building-an-ai-native-finance-function/) (Sarah Friar / OpenAI, Aug 10, 2026)  
 **Repo:** greenfield (`raindrop-publisher`)
 
@@ -9,150 +9,327 @@
 
 Finance teams still assemble decisions from disconnected artifacts: budgets in spreadsheets, actuals in a ledger, purchase orders elsewhere, and variance explanations in email. The OpenAI essay argues for redesigning the full path from source data to decision—not automating isolated steps—toward a **zero-day close** (real-time, reconciled, traceable financial position) and **continuous forecasting**.
 
-This product applies that blueprint as software, starting with the two workflows the user explicitly requested:
+This product applies that blueprint as software. Phase 1 starts with the workflows the product owner requested:
 
 1. **Corporate management** — model the company and who owns which budgets.
 2. **Budget create / enter** — approved spending plans that later connect to actuals.
+3. **Document ingest** — CSV/PDF *mastrini* (ledger account cards) and *fatture* (invoices), uploaded or emailed from registered senders.
+4. **Two-agent pipeline** — a cheap extractor reads documents; a structured planner proposes actions. Humans own every write to finance records.
 
-## 2. Goals
+## 2. Decisions locked
 
-### Product goals (MVP)
+| Topic | Decision |
+| --- | --- |
+| Auth | **Clerk** |
+| Budget scope | **One legal entity per budget version** (org can still have many entities) |
+| CSV import | **Phase 1** — budgets, mastrini, and invoice line tables |
+| PDF import | **Phase 1** — mastrini and fatture |
+| Invoice intake | Upload **or** inbound email from **censiti** (registered) addresses |
+| Agent framework | **Amazon Strands** TypeScript SDK (`@strands-agents/sdk`) |
+| LLM gateway | **OpenRouter** (see §9 evaluation vs Vercel AI Gateway) |
+| Extractor model | **GPT-5.6 Luna, reasoning high** → OpenRouter `openai/gpt-5.6-luna` + `reasoning.effort: high` |
+| Planner model | Stronger structured model, default **`openai/gpt-5.6-terra`** (env-overridable) |
+
+## 3. Goals
+
+### Product goals (Phase 1)
 
 - Create and manage a corporate hierarchy (company → legal entities → departments → cost centers).
 - Create fiscal periods and budget versions (draft → submitted → approved → locked).
-- Enter budget line items by account and cost center for a period/version.
-- Enforce role-based access and human approval before a budget becomes the approved baseline.
-- Provide AI-assisted drafts (line-item suggestions, narrative notes) with full human ownership and source traceability.
-- Persist an audit trail for every material change.
+- Enter budget line items by account and cost center for a period/version; one legal entity per version.
+- Import **mastrini** as CSV or PDF (account movements: date, account, description, debit/credit).
+- Import **fatture** as CSV/PDF upload, or receive them by email from allowlisted senders.
+- **Censimento mittenti:** register, activate, and revoke inbound email addresses per organization.
+- Run a Strands **Graph**: extractor agent → planner agent → human review queue.
+- Enforce role-based access; AI never writes approved baselines.
+- Persist an audit trail and per-run AI cost/quality metrics.
 
-### North-star goals (post-MVP, architecture must not block)
+### North-star goals (post-Phase 1, architecture must not block)
 
-- Continuously reconcile **approved spending plans ↔ GL actuals ↔ POs ↔ accruals ↔ transactions**.
+- Continuously reconcile **approved spending plans ↔ GL actuals (from mastrini) ↔ POs ↔ accruals ↔ fatture**.
 - AI drafts variance explanations and flags exceptions; finance validates and signs off.
 - Continuous / scenario forecasting on the reconciled base.
-- Capital-allocation views (where the next dollar should go).
+- Capital-allocation views.
 
-### Non-goals (MVP)
+### Non-goals (Phase 1)
 
-- Full ERP / general ledger replacement.
-- Bank feeds, payroll, AP/AR processing.
-- Multi-currency FX engines beyond a single reporting currency + optional original currency fields.
-- Autonomous agents that change approved baselines without human authorization.
+- Full ERP / general ledger replacement (mastrini are imported facts, not a live book).
+- Bank feeds, payroll, payment execution.
+- Multi-currency FX engines beyond reporting currency + optional original-currency fields.
+- Autonomous agents that change approved baselines or post invoices without human authorization.
+- Sending outbound invoice emails (inbound only).
 
-## 3. Design principles (from the essay)
+## 4. Design principles (from the essay)
 
 | Principle | Product implication |
 | --- | --- |
-| Redesign the full workflow around the decision | Budget → approval → (later) actuals/variance is one path, not separate tools |
-| AI accelerates; people own the result | AI never auto-approves budgets or locks baselines |
-| Every output connects to a reliable source | Citations / provenance on AI drafts; immutable audit log |
+| Redesign the full workflow around the decision | Ingest → extract → plan → human apply → budget/actuals is one path |
+| AI accelerates; people own the result | Extractor and planner only create **proposals**; finance applies |
+| Every output connects to a reliable source | Document blob + page/line citations on every extracted field |
 | Every change to an approved baseline requires finance authorization | Explicit approval roles and state machine |
-| Measure value per unit of intelligence | Instrument AI assists: useful?, cost, quality, decision speed |
+| Measure value per unit of intelligence | Instrument each Strands run: useful?, cost, quality, decision speed |
 
-## 4. Approaches considered
+## 5. Approaches considered
 
 ### A — Spreadsheet-shaped budget tool
 
-Fast grid UI, light structure. Weak governance, weak path to reconciliation. **Rejected** for the AI-native ambition.
+Fast grid UI, light structure. Weak governance, weak path to reconciliation. **Rejected.**
 
 ### B — Full finance suite (close + forecast + procurement) in one release
 
-Matches the essay’s end state but is too large for a first shippable product and mixes unvalidated subsystems. **Deferred** as phased roadmap.
+Matches the essay’s end state but mixes unvalidated subsystems. **Deferred** as later phases.
 
-### C — Decision-centric MVP: corporate structure + budgets, with reconciliation-ready schema *(recommended)*
+### C — Decision-centric Phase 1: org + budgets + document ingest + two-agent Graph *(recommended)*
 
-Ship org + budget workflows with approval controls and AI assist. Model data so actuals, POs, and variance reviews can plug in without rewriting the core. Aligns with “begin with a consequential decision and work backward.”
+Ship corporate structure, budgets, and the source-document path that later powers actuals. Agents propose; humans apply. Aligns with “begin with a consequential decision and work backward.”
 
 **Recommendation:** Approach C.
 
-## 5. Users and roles
+## 6. Users and roles
 
 | Role | Capabilities |
 | --- | --- |
-| `owner` | Full org admin, invite users, manage entities |
-| `finance_admin` | Chart of accounts, periods, approve/lock budgets |
-| `budget_owner` | Create/edit draft budgets for assigned cost centers |
-| `viewer` | Read approved budgets and reports |
+| `owner` | Full org admin, invite users, manage entities, manage sender allowlist |
+| `finance_admin` | Chart of accounts, periods, approve/lock budgets, apply agent proposals, manage senders |
+| `budget_owner` | Create/edit draft budgets for assigned cost centers; upload docs for those scopes |
+| `viewer` | Read approved budgets, applied documents, and reports |
 
 A user belongs to one organization (tenant). Assignment scopes `budget_owner` to specific cost centers.
 
-## 6. Domain model
+## 7. Domain model
 
 ```
 Organization (tenant)
   └── LegalEntity[]
         └── Department[]
               └── CostCenter[]
-  └── UserMembership[] (role + optional costCenterIds)
-  └── ChartOfAccount (Account[])
+  └── Membership[] (role + optional costCenterIds)
+  └── Account[]                    // piano dei conti
   └── FiscalYear → FiscalPeriod[]
-  └── BudgetVersion
+  └── BudgetVersion                // exactly one legalEntityId
         ├── status: draft | submitted | approved | locked | archived
-        ├── periodId, entity/department scope
         └── BudgetLine[]
-              ├── accountId, costCenterId
-              ├── amount (minor units / decimal)
-              ├── notes
-              └── provenance (manual | import | ai_draft)
+  └── InboundSender[]              // censimento mittenti
+        ├── email (unique per org, lowercase)
+        ├── status: pending | active | revoked
+        ├── allowedKinds: invoice | mastrino | any
+        └── legalEntityId?         // optional default entity
+  └── SourceDocument[]
+        ├── kind: mastrino | invoice | unknown
+        ├── source: upload | email
+        ├── mime, sha256, storageKey
+        ├── fromEmail?, messageId?
+        └── status: received | extracting | extracted | planned
+                    | needs_review | applied | rejected | failed
+  └── Extraction[]                 // output of extractor agent
+        ├── schemaVersion, payloadJson, citations[]
+        └── model, cost, latency
+  └── ActionPlan[]                 // output of planner agent
+        └── actions[] (typed, not yet applied)
+  └── Invoice[]                    // applied fatture (after human confirm)
+  └── LedgerEntry[]                // applied mastrino movements
   └── AuditEvent[]
-  └── AiAssistRun[] (prompt, model, cost, outcome metrics)
+  └── AiAssistRun[]
 ```
 
-**Money:** store as integer minor units (cents) + ISO currency on the organization (`reportingCurrency`). Display formatted in UI.
+**Money:** integer minor units + org `reportingCurrency`. Display via `formatMoney`.
 
-**Budget versioning:** never mutate an `approved`/`locked` version in place. Revisions clone to a new `draft` version linked via `supersedesVersionId`.
+**Budget versioning:** never mutate `approved`/`locked` in place. Revisions clone to a new `draft` via `supersedesVersionId`.
 
-## 7. Core workflows
+**Document immutability:** original bytes are write-once. Re-runs create new Extraction / ActionPlan rows; they do not overwrite the file.
 
-### 7.1 Corporate management
+## 8. Core workflows
+
+### 8.1 Corporate management
 
 1. Create organization (name, reporting currency).
 2. Add legal entities, departments, cost centers.
 3. Invite members and assign roles / cost-center scope.
 4. Maintain chart of accounts (code, name, type: expense | revenue | other).
 
-### 7.2 Budget create & enter
+### 8.2 Budget create & enter
 
 1. Ensure fiscal year/periods exist.
-2. Create budget version for a period + scope (entity or department).
-3. Enter lines (manual grid, CSV import, or AI-assisted draft from prior year / brief).
-4. Submit → finance review → approve (sets baseline) or return with comments.
-5. Lock period budgets when ready; further changes require a new version.
+2. Create budget version for a period + **one** legal entity.
+3. Enter lines (manual grid, CSV, or planner-proposed lines from a brief/document).
+4. Submit → finance review → approve (baseline) or return with comments.
+5. Lock when ready; further changes require a new version.
 
-### 7.3 AI assist (MVP scope)
+### 8.3 Import mastrini (CSV / PDF)
 
-- **Budget draft from brief:** user describes intent (“Marketing Q3: events 40%, digital 60%, total $250k”); model proposes lines mapped to accounts/cost centers; user edits before save.
-- **Narrative note:** AI drafts explanation text for a line or version; stored with model id + prompt hash; not auto-published.
-- Guardrails: role-based access to AI; usage logged; no write to approved baselines.
+A *mastrino* is an Italian ledger account card: movements on one or more accounts (date, description, dare/avere, running balance).
 
-## 8. System architecture
+1. User uploads `.csv` or `.pdf` (or email attachment from a censito sender).
+2. System stores the file, classifies `kind=mastrino`.
+3. Extractor agent emits structured movements mapped to account codes when possible.
+4. Planner proposes: create `LedgerEntry` rows, optionally seed/update a draft budget, flag unmapped accounts.
+5. Finance reviews the proposal and applies or rejects.
+
+**CSV headers accepted** (Italian or English, case-insensitive):
+
+`conto|account_code`, `descrizione_conto|account_name`, `data|date`, `protocollo|ref`, `descrizione|description`, `dare|debit`, `avere|credit`, `saldo|balance`
+
+### 8.4 Import or email fatture
+
+1. **Upload:** PDF (typical Italian e-fattura print or scanned invoice) or CSV of invoice lines.
+2. **Email:** sender must be on the org allowlist (`InboundSender.status = active`). Attachments become `SourceDocument` rows with `source=email`.
+3. Extractor reads supplier/customer, number, dates, VAT, lines, totals.
+4. Planner proposes an `Invoice` draft + suggested cost-center/account mapping + “create budget impact?” action.
+5. Human applies. No AP payment is executed.
+
+### 8.5 Censimento mittenti (sender registry)
+
+- `owner` / `finance_admin` add an email (normalized lowercase).
+- Optional: bind to a legal entity and allowed document kinds.
+- Status: `pending` (added, not yet trusted) → `active` → `revoked`.
+- Inbound mail from unknown or revoked addresses is **rejected** (stored as a rejected receipt for audit, attachments not processed by agents).
+- Each org has one inbound address, e.g. `inbox+{orgSlug}@inbound.<domain>`.
+
+### 8.6 Two-agent pipeline (never auto-posts)
 
 ```
-┌─────────────────────────────────────────────┐
-│  Next.js App Router (TypeScript)            │
-│  UI: org admin, budget grid, approval inbox │
-└───────────────┬─────────────────────────────┘
-                │ Server Actions / Route Handlers
-┌───────────────▼─────────────────────────────┐
-│  Domain services                            │
-│  OrgService, BudgetService, ApprovalService │
-│  AiBudgetAssist, AuditService               │
-└───────────────┬─────────────────────────────┘
-                │
-     ┌──────────┼──────────┐
-     ▼          ▼          ▼
- PostgreSQL   Auth       OpenAI API
- (Prisma)   (Clerk)    (AI SDK)
+SourceDocument (received)
+        │
+        ▼
+  [Graph] extractor ──structured Extraction──► planner ──ActionPlan──► needs_review
+        │                                         │
+        │                                         └── tools: propose_* only
+        ▼
+  Human apply / reject ──► Invoice | LedgerEntry | BudgetLine (draft only)
 ```
 
-**Why this stack**
+## 9. LLM gateway: OpenRouter vs Vercel AI Gateway
 
-- Next.js + TS: one codebase for UI and server, strong fit for interactive finance UIs.
-- PostgreSQL + Prisma: relational integrity for hierarchies, versions, and audit.
-- Clerk: org memberships and roles without building auth from scratch.
-- Vercel AI SDK + OpenAI: structured outputs for line proposals; easy to swap models later (essay: cheapest ≠ most economical).
+Both are hosted, OpenAI-compatible aggregators. Choice is locked to **OpenRouter** because it matches the agent design (cheap Luna extractor + swappable planner) and stays independent of the deploy target. Vercel AI Gateway remains a documented fallback.
 
-## 9. UI information architecture
+| Criterion | OpenRouter *(chosen)* | Vercel AI Gateway |
+| --- | --- | --- |
+| Catalog | 300+ models / 60+ providers; `openai/gpt-5.6-luna` available today | Curated set; strong on majors, thinner on long-tail |
+| Strands fit | OpenAI-compatible `baseURL` via `OpenAIModel.clientConfig` ([Strands OpenAI provider](https://strandsagents.com/docs/user-guide/concepts/model-providers/openai/)) | Native **Vercel** provider exists on Strands **TypeScript only**; Python has no Vercel provider |
+| Pricing | Provider list + ~5.5% on credit purchase; BYOK has a usage fee above a threshold | **Zero markup**; BYOK free; $5/mo free credits |
+| Observability | Activity + spend per API key; bring your own traces | Native Vercel project dashboard, tags, OIDC |
+| Failover | Provider routing / fallbacks in OpenRouter config | Declarative `order` / `models` in app code |
+| Lock-in | Any host (Vercel, AWS, local) | Best when the app lives on Vercel + AI SDK |
+| Agent runtime | No hard timeout unique to gateway | Reported 300s-class limits on some Vercel plans — risky for multi-agent graphs |
+
+**Why OpenRouter for this app**
+
+1. Extractor must be **Luna** (`openai/gpt-5.6-luna`) at high volume; catalog + slug are confirmed on OpenRouter.
+2. Planner model should be swappable (Terra / Sol / Claude) without rewriting the Strands graph.
+3. Strands is model-driven and already speaks OpenAI chat; pointing `clientConfig.baseURL` at `https://openrouter.ai/api/v1` is the supported custom-endpoint path.
+4. The app may later run workers on AWS (SES inbound, S3 blobs) while the Next.js UI stays on Vercel — OpenRouter does not couple inference to the UI host.
+
+**When we would switch to Vercel AI Gateway**
+
+- Deploy is Vercel-only, we want zero markup + OIDC (`vercel env pull`), and Luna (or equivalent) is listed on the gateway.
+- Abstraction: `createLlmModel({ role: "extractor" | "planner" })` hides the vendor. Switching gateways is a constructor change, not an agent rewrite.
+
+**Adapter contract**
+
+```typescript
+type AgentRole = "extractor" | "planner";
+
+function createOpenRouterModel(role: AgentRole): OpenAIModel {
+  const modelId =
+    role === "extractor"
+      ? process.env.EXTRACTOR_MODEL_ID ?? "openai/gpt-5.6-luna"
+      : process.env.PLANNER_MODEL_ID ?? "openai/gpt-5.6-terra";
+  return new OpenAIModel({
+    api: "chat",
+    apiKey: process.env.OPENROUTER_API_KEY,
+    clientConfig: { baseURL: "https://openrouter.ai/api/v1" },
+    modelId,
+    params:
+      role === "extractor"
+        ? { reasoning: { effort: "high" } }
+        : { reasoning: { effort: "medium" } },
+  });
+}
+```
+
+Fallback if `OPENROUTER_API_KEY` is missing: deterministic fixtures for local demo (no network). The UI stays usable.
+
+## 10. Agent architecture (Amazon Strands)
+
+Use **Strands TypeScript** in-process with the Next.js server (same language as the app). Do not add a Python sidecar in Phase 1.
+
+Pattern: **Graph** (deterministic), not Swarm. The product owner asked for a simple reader plus a **structured** planner — Graph encodes that order. Swarm would let models choose the path; finance ingest should not.
+
+```
+nodes: [classifier?, extractor, planner]
+edges: extractor → planner
+```
+
+Classification can be a cheap first node or a rule (CSV headers / MIME / sender `allowedKinds`). Default: rules first, extractor confirms `kind`.
+
+### 10.1 Extractor agent (simple model)
+
+- Model: `openai/gpt-5.6-luna`, reasoning **high**.
+- Job: read text (and images if PDF has little text) and emit **Zod-validated** structured data.
+- No tools that write to the database.
+- Schemas: `MastrinoExtraction`, `InvoiceExtraction`, `UnknownDocumentExtraction`.
+- Every field may carry `citation: { page?, row?, quote? }`.
+- Confidence < threshold → `needs_review` even before planning.
+
+### 10.2 Planner agent (structured)
+
+- Model: `openai/gpt-5.6-terra` (override via env).
+- Job: turn an Extraction + org context (accounts, cost centers, open draft budgets) into an `ActionPlan`.
+- Tools (propose-only; each tool writes a proposal row, never a posted document):
+  - `propose_ledger_entries`
+  - `propose_invoice`
+  - `propose_budget_lines` (target must be `draft`)
+  - `propose_new_account` (unmapped mastrino code)
+  - `flag_exception`
+  - `request_human_review`
+- `structuredOutputSchema`: `ActionPlanSchema` (list of typed actions + rationale + risk).
+- Illegal: tools that call `approveBudget`, `lockBudget`, or set document status to `applied`.
+
+### 10.3 Human apply
+
+Finance sees a review screen: source preview, extracted table, planned actions. Apply runs domain services (`invoice-service`, `ledger-service`, `budget-service`) under RBAC. This is the only path that mutates finance tables.
+
+## 11. System architecture
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  Next.js App Router (TypeScript)                         │
+│  org · budgets · documents · senders · review inbox      │
+└──────────────────────────┬───────────────────────────────┘
+                           │ Server Actions / Route Handlers
+┌──────────────────────────▼───────────────────────────────┐
+│  Domain services                                         │
+│  Org · Budget · Approval · Document · InboundEmail       │
+│  Invoice · Ledger · Allowlist · Audit                    │
+└─────────────┬─────────────────────────────┬──────────────┘
+              │                             │
+              ▼                             ▼
+     PostgreSQL + Blob store      Strands Graph
+     (Prisma)                     extractor → planner
+                                          │
+                                          ▼
+                                   OpenRouter
+                            openai/gpt-5.6-luna (high)
+                            openai/gpt-5.6-terra
+              ▲
+              │
+     Inbound webhook (Resend default; SES-compatible)
+     From ∈ InboundSender.active
+```
+
+**Stack**
+
+- Next.js 15 + TypeScript + Tailwind
+- PostgreSQL + Prisma
+- Clerk
+- Object storage: Vercel Blob or S3 (`STORAGE_DRIVER`)
+- Amazon Strands TS (`@strands-agents/sdk` + `openai`)
+- OpenRouter via Strands `OpenAIModel`
+- Inbound email: **Resend Inbound** webhook in Phase 1 (API shape documented so SES/SNS can replace it)
+
+**Why Resend for inbound (not SES yet):** one HTTPS webhook on the Next.js route is enough to prove censimento + attachment ingest. SES + S3 + SNS is the production-hardening option once volume or AWS colocation matters. The `InboundEmailService` interface stays provider-agnostic.
+
+## 12. UI information architecture
 
 | Route | Purpose |
 | --- | --- |
@@ -162,53 +339,61 @@ Organization (tenant)
 | `/org/accounts` | Chart of accounts |
 | `/org/members` | Users and roles |
 | `/budgets` | List versions by period |
-| `/budgets/new` | Create version |
-| `/budgets/[id]` | Line-item grid + AI assist + submit |
-| `/approvals` | Finance inbox |
-| `/settings` | Currency, AI usage limits |
+| `/budgets/new` | Create version (pick one legal entity) |
+| `/budgets/[id]` | Line-item grid + submit |
+| `/documents` | Upload mastrini/fatture; list ingest jobs |
+| `/documents/[id]` | Preview + extraction + action plan + apply |
+| `/settings/senders` | Censimento mittenti |
+| `/approvals` | Budget approvals **and** document proposals |
+| `/settings` | Currency, model IDs, inbound address |
 
-**UI notes:** Prefer dense, readable finance tables over card dashboards. One primary action per page. AI assist lives as a side panel on the budget editor—not floating badges on charts.
+**UI notes:** Dense finance tables. Italian labels for document types (*Mastrini*, *Fatture*, *Mittenti*). AI review is a full page (source | extract | plan), not a toast. Email inbound address is copy-to-clipboard on the senders page.
 
-## 10. Controls & compliance (MVP)
+## 13. Controls & compliance (Phase 1)
 
 - RBAC on every mutation.
-- Soft-delete for org structure; hard constraints prevent deleting cost centers with budget lines.
-- Audit events: actor, action, entity type/id, before/after snapshot (JSON), timestamp.
-- AI runs: model, tokens/cost estimate, latency, accepted/rejected/edited outcome.
-- Approval required to move `submitted` → `approved`.
-- Only `finance_admin` / `owner` can lock or unlock process (unlock creates new draft version).
+- Soft-delete for org structure; cannot delete cost centers with budget lines or applied ledger rows.
+- Audit events: actor, action, entity, before/after JSON, timestamp. Email ingest uses `actor=system:inbound` plus `fromEmail`.
+- AI runs: role, model, tokens/cost, latency, accepted/rejected/edited.
+- Approval required `submitted` → `approved`.
+- Only `finance_admin` / `owner` lock budgets or apply document plans.
+- Inbound: DKIM/SPF not required in Phase 1; allowlist + webhook signing secret are required.
+- PII: invoices may contain addresses/tax IDs — store in DB, do not log raw PDF text to third-party analytics.
 
-## 11. Phased roadmap
+## 14. Phased roadmap
 
 | Phase | Deliverable | Essay alignment |
 | --- | --- | --- |
-| **1 — MVP** | Org + CoA + budgets + approval + AI draft assist | Approved spending plans; human ownership |
-| **2 — Actuals bridge** | Import/connect GL actuals; budget-vs-actual view | Continuous reconciliation foundation |
-| **3 — Exceptions** | AI variance explanations + exception queue + sign-off | Zero-day close operating model |
-| **4 — Forecast** | Scenarios on reconciled base; refresh cadence | Continuous forecasting |
-| **5 — Allocation** | Reallocation suggestions with ROI curves | Capital allocation |
+| **1 — this spec** | Org + CoA + budgets + CSV/PDF mastrini + fatture upload/email + Strands Graph + human apply | Approved plans + source-to-decision path |
+| **2 — Actuals bridge** | Applied mastrini as GL actuals; budget-vs-actual | Continuous reconciliation foundation |
+| **3 — Exceptions** | Variance narratives + exception queue + sign-off | Zero-day close operating model |
+| **4 — Forecast** | Scenarios on reconciled base | Continuous forecasting |
+| **5 — Allocation** | Reallocation suggestions | Capital allocation |
 
-This spec and the companion implementation plan cover **Phase 1 only**.
+## 15. Success metrics (Phase 1)
 
-## 12. Success metrics (MVP)
-
-- Time to create org tree + first approved budget (target: < 30 minutes for a demo company).
-- Share of budget lines originating from AI draft that are accepted with ≤ minor edits.
-- Approval cycle time (submit → approve/reject).
+- Time to create org tree + first approved budget (< 30 minutes for a demo company).
+- Share of extracted invoice/mastrino fields accepted with ≤ minor edits.
+- Share of inbound emails rejected for allowlist (should be 100% of unknown senders).
+- Approval / apply cycle time.
 - Zero unauthorized mutations of approved/locked versions (hard invariant + tests).
+- Extractor vs planner unit cost (OpenRouter usage) per document.
 
-## 13. Assumptions (made for cloud planning; revise if wrong)
+## 16. Assumptions
 
-1. Single-tenant-per-login org model is enough initially (Clerk organizations OK).
-2. English UI; USD default, multi-currency field reserved.
-3. Web app first; no native mobile.
-4. OpenAI API available via env (`OPENAI_API_KEY`) for assist features; app remains usable if AI is disabled.
-5. Product name working title: **Raindrop Finance** (repo is `raindrop-publisher`); rename later if desired.
+1. Clerk organizations for tenancy.
+2. UI copy: English chrome, Italian document-domain terms (mastrino, fattura, mittente).
+3. EUR is an allowed reporting currency (default **EUR** for this Italian-document MVP; USD still supported).
+4. Web app first.
+5. OpenRouter key required for live agents; fixtures if absent.
+6. Working title: **Raindrop Finance**.
+7. “gpt luna high” = OpenRouter `openai/gpt-5.6-luna` with `reasoning.effort: "high"`.
+8. Inbound provider in Phase 1 is Resend; interface allows SES later.
 
-## 14. Open questions for product owner
+## 17. Open questions (non-blocking)
 
-1. Prefer Clerk vs. a simpler email/password MVP auth?
-2. Should CSV import ship in Phase 1 or Phase 1.1?
-3. Is multi-entity consolidation required in Phase 1, or single-entity budgets only?
+1. Production inbound: stay on Resend or move to SES when going live?
+2. Planner default Terra vs Sol if extraction quality is weak?
+3. Fattura elettronica XML (FatturaPA) in Phase 1.1, or PDF/CSV only for now?
 
-Until answered, the implementation plan defaults to: **Clerk**, **CSV import in Phase 1**, **budgets scoped to one legal entity per version** (multi-entity list supported structurally).
+Default until answered: **Resend**, **Terra planner**, **PDF/CSV only** (XML parser is a later adapter on the same `SourceDocument` pipeline).

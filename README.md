@@ -1,6 +1,16 @@
 # Raindrop Finance
 
-AI-native corporate finance app (Phase 1 plan): **corporate management** and **budget create/enter**, inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
+AI-native corporate finance app: **corporate management**, **budgets** (one legal entity per version), **mastrini/fatture ingest**, and a **two-agent Strands graph** over **OpenRouter**.
+
+Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
+
+## Locked decisions
+
+- Auth: Clerk
+- Budgets: one legal entity per version
+- Import: CSV and PDF mastrini; fatture via upload or email from registered senders
+- Agents: Amazon Strands TypeScript — extractor (`openai/gpt-5.6-luna`, reasoning high) then structured planner (`openai/gpt-5.6-terra`)
+- Gateway: OpenRouter (evaluated against Vercel AI Gateway in the spec)
 
 ## Docs
 
@@ -9,4 +19,4 @@ AI-native corporate finance app (Phase 1 plan): **corporate management** and **b
 
 ## Status
 
-Planning complete for Phase 1. Application code is not scaffolded yet—follow the implementation plan to build.
+Planning (rev 2). Application code is not scaffolded yet — follow the implementation plan to build.
