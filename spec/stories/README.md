@@ -1,6 +1,6 @@
 # User stories
 
-Stories for **Raindrop Finance**, an AI-native corporate finance app (org, budgets, mastrini/fatture ingest, two-agent review).
+Stories for **Corporate Monitoring**, an AI-native corporate finance app (org, budgets, mastrini/fatture ingest, two-agent review).
 
 Each file uses the same shape:
 

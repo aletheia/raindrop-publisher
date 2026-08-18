@@ -1,6 +1,6 @@
-# Raindrop Finance
+# Corporate Monitoring
 
-AI-native corporate finance app: **corporate management**, **budgets** (one legal entity per version), **mastrini/fatture ingest**, and a **two-agent Strands graph** over **OpenRouter**.
+AI-native corporate finance app (`corporate-monitoring`): **corporate management**, **budgets** (one legal entity per version), **mastrini/fatture ingest**, and a **two-agent Strands graph** over **OpenRouter**.
 
 Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
 

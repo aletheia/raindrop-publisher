@@ -1,4 +1,4 @@
-# Product specification — Raindrop Finance
+# Product specification — Corporate Monitoring
 
 Individual stories live in [`spec/stories`](spec/stories/README.md). That folder is the source of truth.
 
