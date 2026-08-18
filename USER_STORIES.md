@@ -1,8 +1,10 @@
-# Product specification — Corporate Monitoring
+# Product specification — Comitium
+
+**Comitium** is the Radixia product for agentic corporate governance.
 
 Individual stories live in [`spec/stories`](spec/stories/README.md). That folder is the source of truth.
 
-The product is an AI-native corporate finance app: organization structure, budgets (one legal entity per version), mastrini/fatture ingest, and a two-agent review graph.
+The product is an AI-native finance and governance app: organization structure, budgets (one legal entity per version), mastrini/fatture ingest, and a two-agent review graph. Agents propose. People apply.
 
 Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
 

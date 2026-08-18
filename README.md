@@ -1,6 +1,8 @@
-# Corporate Monitoring
+# Comitium
 
-AI-native corporate finance app (`corporate-monitoring`): **corporate management**, **budgets** (one legal entity per version), **mastrini/fatture ingest**, and a **two-agent Strands graph** over **OpenRouter**.
+**Comitium** is Radixia’s product for agentic corporate governance: **corporate management**, **budgets** (one legal entity per version), **mastrini/fatture ingest**, and a **two-agent Strands graph** over **OpenRouter**.
+
+Agents prepare the file. People decide. Approved baselines stay immutable.
 
 Inspired by [OpenAI’s AI-native finance function essay](https://openai.com/index/building-an-ai-native-finance-function/).
 
